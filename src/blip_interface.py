@@ -1,29 +1,29 @@
 """
-BLIP interface for zero-shot image and text embeddings.
-Provides unified access to BLIP models for visual-textual similarity.
+BLIP interface for zero-shot species classification and multimodal scoring.
+Provides unified access to BLIP models via VQA candidate ranking and text generation.
 """
 
+import re
 import torch
 import numpy as np
 from PIL import Image
 from typing import List, Dict, Union, Optional
-from transformers import BlipProcessor, BlipForImageTextRetrieval
+from transformers import AutoProcessor, BlipForQuestionAnswering
 
 
 class BLIPInterface:
-    """Interface for BLIP model operations."""
+    """Interface for BLIP model operations supporting VQA candidate ranking and generation."""
 
     def __init__(
         self,
-        model_name: str = "Salesforce/blip-itm-base-coco",
+        model_name: str = "Salesforce/blip-vqa-base",
         device: Optional[str] = None,
     ):
         """
         Initialize BLIP interface.
 
         Args:
-            model_name: BLIP model variant for image-text retrieval
-                       (e.g., "Salesforce/blip-itm-base-coco", "Salesforce/blip-itm-large-coco")
+            model_name: BLIP model variant (default: "Salesforce/blip-vqa-base")
             device: Device to run on ("cuda", "cpu", or None for auto-detect)
         """
         if device is None:
@@ -33,145 +33,223 @@ class BLIPInterface:
 
         print(f"Loading BLIP model: {model_name} on {self.device}")
         self.model_name = model_name
-        self.processor = BlipProcessor.from_pretrained(model_name)
-        self.model = BlipForImageTextRetrieval.from_pretrained(model_name).to(
+        self.processor = AutoProcessor.from_pretrained(model_name)
+        self.model = BlipForQuestionAnswering.from_pretrained(model_name).to(
             self.device
         )
         self.model.eval()
 
-    def encode_image(self, image_path: str, normalize: bool = True) -> np.ndarray:
+    @torch.no_grad()
+    def encode_question(self, image: Image.Image, question: str):
         """
-        Encode image to BLIP embedding.
+        Encode image and question using vision_model and multimodal text_encoder.
 
         Args:
-            image_path: Path to image file
-            normalize: If True, normalize embedding to unit length
+            image: PIL Image
+            question: Question string
 
         Returns:
-            Image embedding as numpy array
+            Tuple of (question_embeds, question_attention_mask)
+        """
+        inputs = self.processor(images=image, text=question, return_tensors="pt").to(self.device)
+        image_embeds = self.model.vision_model(pixel_values=inputs["pixel_values"])[0]
+        image_mask = torch.ones(
+            image_embeds.shape[:-1], dtype=torch.long, device=image_embeds.device
+        )
+        question_embeds = self.model.text_encoder(
+            input_ids=inputs["input_ids"],
+            attention_mask=inputs["attention_mask"],
+            encoder_hidden_states=image_embeds,
+            encoder_attention_mask=image_mask,
+            return_dict=False,
+        )[0]
+        return question_embeds, inputs["attention_mask"]
+
+    @torch.no_grad()
+    def score_answers(
+        self,
+        question_embeds: torch.Tensor,
+        question_mask: torch.Tensor,
+        answers: List[str],
+    ) -> torch.Tensor:
+        """
+        Compute log P(answer | image, question) for each candidate answer string.
+        Evaluates tokens using text_decoder with cross-attention to question_embeds.
+
+        Args:
+            question_embeds: Encoded question embeddings
+            question_mask: Question attention mask
+            answers: List of candidate answer strings
+
+        Returns:
+            Tensor of log-likelihood scores for each candidate answer
+        """
+        tok = self.processor.tokenizer
+        bos = self.model.config.text_config.bos_token_id
+        sep = tok.sep_token_id
+        pad = tok.pad_token_id
+
+        seqs = [
+            [bos] + tok(a, add_special_tokens=False)["input_ids"] + [sep]
+            for a in answers
+        ]
+        max_len = max(len(s) for s in seqs)
+        ids = torch.full((len(seqs), max_len), pad, dtype=torch.long)
+        mask = torch.zeros((len(seqs), max_len), dtype=torch.long)
+        for i, s in enumerate(seqs):
+            ids[i, : len(s)] = torch.tensor(s)
+            mask[i, : len(s)] = 1
+        ids, mask = ids.to(self.device), mask.to(self.device)
+
+        n = len(seqs)
+        out = self.model.text_decoder(
+            input_ids=ids,
+            attention_mask=mask,
+            encoder_hidden_states=question_embeds.expand(n, -1, -1),
+            encoder_attention_mask=question_mask.expand(n, -1),
+        )
+        logits = out.logits if hasattr(out, "logits") else out[0]
+        logp = logits[:, :-1].float().log_softmax(dim=-1)
+        tok_logp = logp.gather(-1, ids[:, 1:].unsqueeze(-1)).squeeze(-1)
+        return (tok_logp * mask[:, 1:]).sum(dim=1)  # shape (n,)
+
+    @torch.no_grad()
+    def compute_vqa_scores(
+        self,
+        image_path: str,
+        class_answers: Dict[str, List[str]],
+        question: str = "what animal is this?",
+    ) -> Dict[str, float]:
+        """
+        Score candidate species by calculating conditional log-likelihood of answers.
+
+        Args:
+            image_path: Path to image
+            class_answers: Dict mapping species name to list of candidate answers / synonyms
+            question: VQA question prompt
+
+        Returns:
+            Dict mapping each species name to its highest log-likelihood score
         """
         image = Image.open(image_path).convert("RGB")
-        inputs = self.processor(images=image, return_tensors="pt").to(self.device)
+        question_embeds, question_mask = self.encode_question(image, question)
+        classes = sorted(list(class_answers.keys()))
+        flat_answers, owner = [], []
+        for c in classes:
+            for a in class_answers[c]:
+                flat_answers.append(a)
+                owner.append(c)
 
+        scores = self.score_answers(question_embeds, question_mask, flat_answers)
+        class_scores = {}
+        for c in classes:
+            c_scores = [scores[i] for i, o in enumerate(owner) if o == c]
+            class_scores[c] = float(torch.stack(c_scores).max().item())
+        return class_scores
+
+    @torch.no_grad()
+    def generate_answer(
+        self,
+        image_path: str,
+        question: str = "what animal is this?",
+        max_new_tokens: int = 8,
+    ) -> str:
+        """
+        Generate natural language answer for the given image and question.
+
+        Args:
+            image_path: Path to image
+            question: Question prompt
+            max_new_tokens: Max new tokens to generate
+
+        Returns:
+            Generated text string
+        """
+        image = Image.open(image_path).convert("RGB")
+        inputs = self.processor(images=image, text=question, return_tensors="pt").to(self.device)
+        outputs = self.model.generate(**inputs, max_new_tokens=max_new_tokens)
+        return self.processor.decode(outputs[0], skip_special_tokens=True)
+
+    @staticmethod
+    def parse_label(text: str, label_mapper: Dict[str, str]) -> Optional[str]:
+        """
+        Parse generated text to a valid species label.
+        Handles uppercase, whitespace, punctuation, and extra words via regex token search.
+
+        Args:
+            text: Raw generated output text
+            label_mapper: Dict mapping token/phrase -> species label
+
+        Returns:
+            Parsed species label or None
+        """
+        t = text.lower().strip()
+        if t in label_mapper:
+            return label_mapper[t]
+        for tok in re.findall(r"[a-z]+|\d+", t):
+            if tok in label_mapper:
+                return label_mapper[tok]
+        return None
+
+    # --------------------------------------------------------------------------
+    # Backward compatibility helper methods
+    # --------------------------------------------------------------------------
+    def encode_image(self, image_path: str, normalize: bool = True) -> np.ndarray:
+        """Legacy helper for image encoding."""
+        image = Image.open(image_path).convert("RGB")
+        inputs = self.processor(images=image, return_tensors="pt").to(self.device)
         with torch.no_grad():
-            # Use vision model to get image embeddings
             vision_outputs = self.model.vision_model(
                 pixel_values=inputs.pixel_values, return_dict=True
             )
-            # Get the [CLS] token representation
             image_features = vision_outputs[0][:, 0, :]
-
             if normalize:
                 image_features = image_features / image_features.norm(
                     dim=-1, keepdim=True
                 )
-
         return image_features.cpu().numpy().squeeze()
 
     def encode_text(
         self, text: Union[str, List[str]], normalize: bool = True
     ) -> np.ndarray:
-        """
-        Encode text to BLIP embedding.
-
-        Args:
-            text: Single text string or list of texts
-            normalize: If True, normalize embeddings to unit length
-
-        Returns:
-            Text embedding(s) as numpy array
-        """
+        """Legacy helper for text encoding."""
         if isinstance(text, str):
             text = [text]
-
         inputs = self.processor(
             text=text, return_tensors="pt", padding=True, truncation=True
         ).to(self.device)
-
         with torch.no_grad():
-            # Use text encoder to get text embeddings
             text_outputs = self.model.text_encoder(
                 input_ids=inputs.input_ids,
                 attention_mask=inputs.attention_mask,
                 return_dict=True,
             )
-            # Get the [CLS] token representation
             text_features = text_outputs[0][:, 0, :]
-
             if normalize:
                 text_features = text_features / text_features.norm(dim=-1, keepdim=True)
-
         embeddings = text_features.cpu().numpy()
         return embeddings.squeeze() if len(text) == 1 else embeddings
 
     def compute_similarity(
         self, image_embedding: np.ndarray, text_embeddings: np.ndarray
     ) -> np.ndarray:
-        """
-        Compute cosine similarity between image and text embeddings.
-
-        Args:
-            image_embedding: Image embedding (1D array)
-            text_embeddings: Text embedding(s) (1D or 2D array)
-
-        Returns:
-            Similarity score(s)
-        """
-        # Ensure correct shapes
+        """Legacy cosine similarity helper."""
         if image_embedding.ndim == 1:
             image_embedding = image_embedding.reshape(1, -1)
-
         if text_embeddings.ndim == 1:
             text_embeddings = text_embeddings.reshape(1, -1)
-
-        # Cosine similarity
         similarities = np.dot(image_embedding, text_embeddings.T)
-
         return similarities.squeeze()
 
     def encode_knowledge_base(
         self, knowledge_base: Dict[str, Dict], prefix: str = ""
     ) -> Dict[str, np.ndarray]:
-        """
-        Encode knowledge base entries with BLIP.
-
-        Args:
-            knowledge_base: Dictionary mapping species to their data
-            prefix: Optional prefix for text encoding
-
-        Returns:
-            Dictionary mapping species to text embeddings
-        """
+        """Legacy helper to encode knowledge base."""
         blip_kb = {}
-
         for species, data in knowledge_base.items():
-            # Get VRS (Visual Recognition String) or description
             text = data.get("vrs", data.get("description", ""))
-
             if text:
-                # Add prefix if provided
                 full_text = prefix + text if prefix else text
-
-                # Encode with BLIP
                 embedding = self.encode_text(full_text, normalize=True)
                 blip_kb[species] = embedding
-
         return blip_kb
-
-    def get_image_text_similarity(
-        self, image_path: str, texts: List[str]
-    ) -> np.ndarray:
-        """
-        Compute similarity between an image and multiple texts.
-
-        Args:
-            image_path: Path to image
-            texts: List of text descriptions
-
-        Returns:
-            Array of similarity scores
-        """
-        image_embedding = self.encode_image(image_path, normalize=True)
-        text_embeddings = self.encode_text(texts, normalize=True)
-
-        return self.compute_similarity(image_embedding, text_embeddings)

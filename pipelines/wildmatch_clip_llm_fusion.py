@@ -1,6 +1,7 @@
 """
 WildMatch-CLIP-LLM-Fusion Pipeline.
 Zero-shot fusion of CLIP visual scores and LLM textual scores.
+Supports both Google Gemini and OpenAI models.
 """
 
 import sys
@@ -18,29 +19,47 @@ class WildMatchCLIPLLMFusion:
 
     def __init__(
         self,
-        openai_api_key: str,
+        openai_api_key: Optional[str] = None,
+        google_api_key: Optional[str] = None,
         clip_model: str = "ViT-L/14",
-        alpha: float = 0.4,
+        alpha: Optional[float] = None,
+        use_dynamic_alpha: bool = True,
         normalize_scores: bool = True,
         clip_prefix: str = "camera trap image of an animal. ",
+        vlm_provider: str = "google",
+        text_encoder_provider: str = "google",
+        text_encoder_model: str = "gemini-embedding-001",
     ):
         """
         Initialize WildMatch-CLIP-LLM-Fusion pipeline.
 
         Args:
-            openai_api_key: OpenAI API key
+            openai_api_key: OpenAI API key (optional if using Google)
+            google_api_key: Google Gemini API key (optional if using OpenAI)
             clip_model: CLIP model variant
-            alpha: Weight for visual score (visual_score * alpha + textual_score * (1-alpha))
+            alpha: Weight for visual score (if None or use_dynamic_alpha is True, uses entropy)
+            use_dynamic_alpha: Whether to calculate alpha dynamically from score distribution entropy
             normalize_scores: If True, normalize scores before fusion
             clip_prefix: Prefix for CLIP text encoding from KB
+            vlm_provider: VLM provider ('google' or 'openai')
+            text_encoder_provider: Text embedding provider ('google', 'modernbert', 'openai')
+            text_encoder_model: Text embedding model name
         """
-        self.vlm = VisualDescriptionGenerator(openai_api_key)
+        self.vlm_provider = vlm_provider
+        self.vlm = VisualDescriptionGenerator(
+            openai_api_key=openai_api_key,
+            google_api_key=google_api_key,
+        )
         self.matcher = CLIPLLMFusionMatcher(
             openai_api_key=openai_api_key,
+            google_api_key=google_api_key,
             clip_model=clip_model,
             alpha=alpha,
+            use_dynamic_alpha=use_dynamic_alpha,
             normalize_scores=normalize_scores,
             clip_prefix=clip_prefix,
+            text_encoder_provider=text_encoder_provider,
+            text_encoder_model=text_encoder_model,
         )
 
     def predict(
@@ -48,7 +67,8 @@ class WildMatchCLIPLLMFusion:
         image_path: str,
         knowledge_base: Dict[str, Dict],
         n_captions: int = 1,
-        vlm_model: str = "gpt-4o-mini",
+        vlm_model: str = "gemini-3.5-flash",
+        descriptions: Optional[list] = None,
         verbose: bool = False,
     ) -> Dict:
         """
@@ -59,6 +79,7 @@ class WildMatchCLIPLLMFusion:
             knowledge_base: Knowledge base dictionary
             n_captions: Number of captions for self-consistency
             vlm_model: VLM model for description generation
+            descriptions: Pre-generated captions (optional, avoids re-generation)
             verbose: If True, print progress
 
         Returns:
@@ -67,13 +88,18 @@ class WildMatchCLIPLLMFusion:
         if verbose:
             print(f"[WildMatch-CLIP-LLM-Fusion]")
             print(f"  Alpha (visual weight): {self.matcher.alpha}")
-            print(f"  CLIP model: {self.matcher.clip.model}")
-            print(f"  Generating {n_captions} caption(s)...")
+            print(f"  CLIP model: {self.matcher.clip.model_name}")
 
-        # 1. Generate image descriptions with VLM
-        descriptions = self.vlm.generate_visual_description(
-            image_path, model=vlm_model, num_samples=n_captions
-        )
+        # 1. Generate or use existing image descriptions
+        if descriptions is None:
+            if verbose:
+                print(f"  Generating {n_captions} caption(s) using {self.vlm_provider}/{vlm_model}...")
+            descriptions = self.vlm.generate_visual_description(
+                image_path,
+                model=vlm_model,
+                num_samples=n_captions,
+                provider=self.vlm_provider,
+            )
 
         if not descriptions or len(descriptions) == 0:
             return {
@@ -84,20 +110,22 @@ class WildMatchCLIPLLMFusion:
 
         if verbose and n_captions > 1:
             for i, desc in enumerate(descriptions, 1):
-                print(f"    Caption {i}: {desc[:100]}...")
+                if desc:
+                    print(f"    Caption {i}: {desc[:100]}...")
 
         # 2. Match using CLIP-LLM fusion
         if verbose:
             print(f"  Computing CLIP visual scores...")
-            print(f"  Computing textual embedding scores...")
+            print(f"  Computing textual embedding scores ({self.matcher.text_encoder_provider})...")
             print(f"  Fusing scores...")
 
-        # Self-consistency with voting
         result = self.matcher.predict_with_voting(
             image_path=image_path,
             image_descriptions=descriptions,
             knowledge_base=knowledge_base,
         )
+
+        result["captions"] = descriptions
 
         if verbose:
             print(f"\n  ✓ Prediction: {result['prediction']}")

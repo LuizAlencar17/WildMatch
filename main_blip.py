@@ -1,10 +1,11 @@
 """
 Main entry point for WildMatch-BLIP pipeline.
-Pure BLIP visual similarity for zero-shot species classification.
+Pure BLIP visual similarity and VQA ranking for zero-shot species classification.
 """
 
 import os
 import argparse
+from typing import Optional
 from tqdm import tqdm
 import pandas as pd
 
@@ -12,12 +13,17 @@ from src.utils import load_json
 from pipelines.wildmatch_blip import WildMatchBLIP
 
 
-def main(dataset="serengeti", image_type="full"):
+def main(
+    dataset="serengeti",
+    image_type="full",
+    samples: Optional[int] = None,
+    blip_model: str = "Salesforce/blip-vqa-base",
+):
     """Main execution function."""
 
     print("=" * 70)
     print("WildMatch-BLIP Pipeline")
-    print("Zero-shot classification using pure BLIP visual embeddings")
+    print("Zero-shot classification using BLIP VQA candidate ranking")
     print(f"Dataset: {dataset} | Image Type: {image_type}")
     print("=" * 70)
 
@@ -35,7 +41,6 @@ def main(dataset="serengeti", image_type="full"):
 
     # Configuration
     print("\n[2] Pipeline Configuration...")
-    blip_model = "Salesforce/blip-itm-base-coco"
     blip_prefix = "a camera trap image of an animal. "
 
     print(f"\nConfiguration:")
@@ -62,7 +67,11 @@ def main(dataset="serengeti", image_type="full"):
 
     print(f"\n{'='*70}")
 
-    df_test = df
+    if samples is not None and samples > 0 and samples < len(df):
+        print(f"Evaluating on stratified/random sample of {samples} images...")
+        df_test = df.sample(samples, random_state=42).reset_index(drop=True)
+    else:
+        df_test = df
 
     correct = 0
     predictions_list = []
@@ -94,10 +103,10 @@ def main(dataset="serengeti", image_type="full"):
         )
 
     accuracy = correct / len(df_test)
-    print(f"\n✓ Batch accuracy: {accuracy:.2%}")
+    print(f"\n✓ Batch accuracy: {accuracy:.2%} ({correct}/{len(df_test)})")
 
     # Save predictions to CSV
-    os.makedirs("results", exist_ok=True)
+    os.makedirs("results/predictions", exist_ok=True)
     predictions_df = pd.DataFrame(predictions_list)
     output_path = (
         f"results/predictions/{dataset}_{image_type}_blip_predictions.csv"
@@ -108,6 +117,7 @@ def main(dataset="serengeti", image_type="full"):
     print(f"\n{'='*70}")
     print("Pipeline execution complete!")
     print(f"{'='*70}")
+    return accuracy, predictions_df
 
 
 if __name__ == "__main__":
@@ -126,6 +136,23 @@ if __name__ == "__main__":
         choices=["full", "cropped"],
         help="Image type to use (full or cropped)",
     )
+    parser.add_argument(
+        "--samples",
+        type=int,
+        default=None,
+        help="Number of samples to evaluate on (default: all)",
+    )
+    parser.add_argument(
+        "--blip_model",
+        type=str,
+        default="Salesforce/blip-vqa-base",
+        help="BLIP model checkpoint to use",
+    )
 
     args = parser.parse_args()
-    main(dataset=args.dataset, image_type=args.image_type)
+    main(
+        dataset=args.dataset,
+        image_type=args.image_type,
+        samples=args.samples,
+        blip_model=args.blip_model,
+    )

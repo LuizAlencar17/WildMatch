@@ -1,14 +1,30 @@
 """
 BLIP-LLM Fusion Matcher.
 Combines visual BLIP scores with textual LLM scores for species matching.
+Supports both Google Gemini / text embeddings and OpenAI embeddings.
 """
 
+import os
+import time
 import numpy as np
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 from collections import Counter
-from openai import OpenAI
+
+# Global in-memory cache for text embeddings across instances and runs
+_EMBEDDING_CACHE: Dict[str, np.ndarray] = {}
+
+try:
+    from openai import OpenAI
+except ImportError:
+    OpenAI = None
+
+try:
+    from google import genai
+except ImportError:
+    genai = None
 
 from .blip_interface import BLIPInterface
+from .utils import compute_dynamic_alpha
 
 
 class BLIPLLMFusionMatcher:
@@ -16,25 +32,57 @@ class BLIPLLMFusionMatcher:
 
     def __init__(
         self,
-        openai_api_key: str,
-        blip_model: str = "Salesforce/blip-image-captioning-large",
-        alpha: float = 0.4,
+        openai_api_key: Optional[str] = None,
+        google_api_key: Optional[str] = None,
+        blip_model: str = "Salesforce/blip-vqa-base",
+        alpha: Optional[float] = None,
+        use_dynamic_alpha: bool = True,
         normalize_scores: bool = True,
         blip_prefix: str = "camera trap image of an animal. ",
+        embedding_provider: str = "google",
+        embedding_model: str = "gemini-embedding-001",
     ):
         """
         Initialize BLIP-LLM Fusion Matcher.
 
         Args:
             openai_api_key: OpenAI API key for embeddings
-            blip_model: BLIP model variant
-            alpha: Weight for visual score (1-alpha for textual)
+            google_api_key: Google Gemini API key for embeddings
+            blip_model: BLIP model variant (default: "Salesforce/blip-vqa-base")
+            alpha: Weight for visual score (1-alpha for textual). If None or use_dynamic_alpha is True,
+                   computed dynamically via entropy.
+            use_dynamic_alpha: If True, dynamically compute alpha via distribution entropy.
             normalize_scores: If True, normalize scores before fusion
             blip_prefix: Prefix for BLIP text encoding
+            embedding_provider: 'google' or 'openai'
+            embedding_model: Model name for embeddings (e.g. 'gemini-embedding-001', 'text-embedding-3-small')
         """
-        self.client = OpenAI(api_key=openai_api_key)
+        self.openai_api_key = openai_api_key or os.getenv("OPENAI_API_KEY")
+        self.google_api_key = (
+            google_api_key
+            or os.getenv("GOOGLE_API_KEY")
+            or os.getenv("GEMINI_API_KEY")
+        )
+
+        self.embedding_provider = embedding_provider.lower()
+        self.embedding_model = embedding_model
+
+        self.openai_client = None
+        if self.openai_api_key and OpenAI is not None:
+            self.openai_client = OpenAI(api_key=self.openai_api_key)
+
+        self.google_client = None
+        if self.google_api_key and genai is not None:
+            self.google_client = genai.Client(api_key=self.google_api_key)
+
+        # Backward compatibility
+        self.client = self.openai_client
+
         self.blip = BLIPInterface(model_name=blip_model)
         self.alpha = alpha
+        self.use_dynamic_alpha = use_dynamic_alpha
+        self.last_alpha = alpha
+        self.last_diagnostics = {}
         self.normalize_scores = normalize_scores
         self.blip_prefix = blip_prefix
 
@@ -62,23 +110,73 @@ class BLIPLLMFusionMatcher:
         if max_val - min_val == 0:
             return {k: 1.0 for k in scores.keys()}
 
-        return {k: (v - min_val) / (max_val - min_val) for k, v in scores.items()}
+        return {k: float((v - min_val) / (max_val - min_val)) for k, v in scores.items()}
 
     def get_text_embedding(
-        self, text: str, model: str = "text-embedding-3-small"
+        self, text: str, model: Optional[str] = None
     ) -> np.ndarray:
         """
-        Get OpenAI text embedding.
+        Get text embedding from selected provider (Google or OpenAI).
 
         Args:
             text: Input text
-            model: Embedding model
+            model: Optional model override
 
         Returns:
-            Embedding vector
+            Normalized embedding vector as numpy array
         """
-        response = self.client.embeddings.create(input=text, model=model)
-        return np.array(response.data[0].embedding)
+        model_to_use = model or self.embedding_model
+        cache_key = f"{self.embedding_provider}::{model_to_use}::{text}"
+        if cache_key in _EMBEDDING_CACHE:
+            return _EMBEDDING_CACHE[cache_key]
+
+        if self.embedding_provider == "google":
+            if self.google_client is None:
+                raise ValueError(
+                    "Google GenAI client not initialized. Set GOOGLE_API_KEY or GEMINI_API_KEY."
+                )
+            response = None
+            for attempt in range(6):
+                try:
+                    response = self.google_client.models.embed_content(
+                        model=model_to_use,
+                        contents=text,
+                    )
+                    break
+                except Exception as e:
+                    err_str = str(e)
+                    if "RESOURCE_EXHAUSTED" in err_str or "429" in err_str:
+                        wait = min(35, (attempt + 1) * 6)
+                        print(f"⏳ Embedding rate limit reached. Waiting {wait}s (attempt {attempt+1}/6)...")
+                        time.sleep(wait)
+                    else:
+                        raise e
+            if response is None:
+                raise RuntimeError("Failed to compute embedding after retries due to rate limits.")
+
+            if hasattr(response, "embeddings") and response.embeddings:
+                emb_values = response.embeddings[0].values
+            elif hasattr(response, "embedding") and response.embedding:
+                emb_values = response.embedding.values
+            else:
+                raise ValueError(f"Unexpected response structure from embed_content: {response}")
+            emb = np.array(emb_values, dtype=np.float32)
+            norm = np.linalg.norm(emb)
+            normalized_emb = emb / norm if norm > 0 else emb
+            _EMBEDDING_CACHE[cache_key] = normalized_emb
+            return normalized_emb
+
+        else:
+            if self.openai_client is None:
+                raise ValueError(
+                    "OpenAI client not initialized. Set OPENAI_API_KEY."
+                )
+            response = self.openai_client.embeddings.create(
+                input=text, model=model_to_use
+            )
+            emb = np.array(response.data[0].embedding, dtype=np.float32)
+            norm = np.linalg.norm(emb)
+            return emb / norm if norm > 0 else emb
 
     def compute_visual_scores(
         self, image_path: str, blip_kb: Dict[str, np.ndarray]
@@ -105,31 +203,56 @@ class BLIPLLMFusionMatcher:
         return visual_scores
 
     def compute_textual_scores(
-        self, image_description: str, text_kb: Dict[str, np.ndarray]
+        self,
+        image_descriptions: Union[str, List[str]],
+        text_kb: Dict[str, np.ndarray],
     ) -> Dict[str, float]:
         """
         Compute textual similarity scores using embeddings.
+        Supports single description or list of descriptions (averaged).
 
         Args:
-            image_description: LLM description of image
+            image_descriptions: LLM description(s) of image
             text_kb: Dictionary of species -> text embeddings
 
         Returns:
             Dictionary of species -> textual score
         """
-        # Embed image description
-        desc_embedding = self.get_text_embedding(image_description)
+        if image_descriptions is None:
+            image_descriptions = []
+        elif isinstance(image_descriptions, str):
+            image_descriptions = [image_descriptions]
+        else:
+            image_descriptions = [d for d in image_descriptions if d is not None]
 
-        # Compute cosine similarities
-        textual_scores = {}
-        for species, kb_embedding in text_kb.items():
-            # Cosine similarity
-            similarity = np.dot(desc_embedding, kb_embedding) / (
-                np.linalg.norm(desc_embedding) * np.linalg.norm(kb_embedding)
-            )
-            textual_scores[species] = float(similarity)
+        if not image_descriptions:
+            image_descriptions = ["A photo of an animal in a camera trap."]
 
-        return textual_scores
+        all_scores = []
+        for desc in image_descriptions:
+            if not desc:
+                continue
+            desc_embedding = self.get_text_embedding(desc)
+            scores = {}
+            for species, kb_embedding in text_kb.items():
+                norm_d = np.linalg.norm(desc_embedding)
+                norm_k = np.linalg.norm(kb_embedding)
+                if norm_d > 0 and norm_k > 0:
+                    similarity = float(np.dot(desc_embedding, kb_embedding) / (norm_d * norm_k))
+                else:
+                    similarity = 0.0
+                scores[species] = similarity
+            all_scores.append(scores)
+
+        if not all_scores:
+            return {sp: 0.0 for sp in text_kb.keys()}
+
+        consolidated_scores = {}
+        for species in text_kb.keys():
+            avg_score = np.mean([s.get(species, 0.0) for s in all_scores])
+            consolidated_scores[species] = float(avg_score)
+
+        return consolidated_scores
 
     def fuse_scores(
         self,
@@ -151,6 +274,17 @@ class BLIPLLMFusionMatcher:
             visual_scores = self.normalize_score_dict(visual_scores)
             textual_scores = self.normalize_score_dict(textual_scores)
 
+        # Determine alpha (dynamic entropy-based or static)
+        if self.use_dynamic_alpha or self.alpha is None:
+            effective_alpha, diagnostics = compute_dynamic_alpha(
+                visual_scores, textual_scores
+            )
+            self.last_alpha = effective_alpha
+            self.last_diagnostics = diagnostics
+        else:
+            effective_alpha = self.alpha
+            self.last_alpha = effective_alpha
+
         # Combine scores
         fused_scores = {}
         all_species = set(visual_scores.keys()) | set(textual_scores.keys())
@@ -158,7 +292,9 @@ class BLIPLLMFusionMatcher:
         for species in all_species:
             v_score = visual_scores.get(species, 0.0)
             t_score = textual_scores.get(species, 0.0)
-            fused_scores[species] = self.alpha * v_score + (1 - self.alpha) * t_score
+            fused_scores[species] = (
+                effective_alpha * v_score + (1.0 - effective_alpha) * t_score
+            )
 
         return fused_scores
 
@@ -170,7 +306,7 @@ class BLIPLLMFusionMatcher:
         top_k: int = 5,
     ) -> Dict:
         """
-        Predict species using BLIP-LLM fusion.
+        Predict species using BLIP-LLM fusion for a single description.
 
         Args:
             image_path: Path to image
@@ -256,6 +392,8 @@ class BLIPLLMFusionMatcher:
 
         # Predict for each description
         for desc in image_descriptions:
+            if not desc:
+                continue
             result = self.predict_species(image_path, desc, knowledge_base)
             predictions.append(result["prediction"])
             all_results.append(result)
@@ -265,6 +403,7 @@ class BLIPLLMFusionMatcher:
                 "prediction": None,
                 "confidence": 0.0,
                 "vote_counts": {},
+                "all_predictions": [],
                 "individual_results": [],
             }
 
@@ -282,8 +421,11 @@ class BLIPLLMFusionMatcher:
             "prediction": best_species,
             "confidence": confidence,
             "vote_counts": dict(vote_counts),
+            "all_predictions": predictions,
             "avg_final_score": float(avg_score),
             "individual_results": all_results,
+            "textual_scores": all_results[0].get("textual_scores", {}) if all_results else {},
+            "visual_scores": all_results[0].get("visual_scores", {}) if all_results else {},
         }
 
     def clear_cache(self):

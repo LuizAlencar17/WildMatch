@@ -1,6 +1,7 @@
 """
 WildMatch-BLIP-LLM-Fusion Pipeline.
 Zero-shot fusion of BLIP visual scores and LLM textual scores.
+Supports both Google Gemini and OpenAI models.
 """
 
 import sys
@@ -18,29 +19,47 @@ class WildMatchBLIPLLMFusion:
 
     def __init__(
         self,
-        openai_api_key: str,
-        blip_model: str = "Salesforce/blip-image-captioning-large",
-        alpha: float = 0.4,
+        openai_api_key: Optional[str] = None,
+        google_api_key: Optional[str] = None,
+        blip_model: str = "Salesforce/blip-vqa-base",
+        alpha: Optional[float] = None,
+        use_dynamic_alpha: bool = True,
         normalize_scores: bool = True,
         blip_prefix: str = "camera trap image of an animal. ",
+        vlm_provider: str = "google",
+        embedding_provider: str = "google",
+        embedding_model: str = "gemini-embedding-001",
     ):
         """
         Initialize WildMatch-BLIP-LLM-Fusion pipeline.
 
         Args:
-            openai_api_key: OpenAI API key
-            blip_model: BLIP model variant
-            alpha: Weight for visual score (visual_score * alpha + textual_score * (1-alpha))
+            openai_api_key: OpenAI API key (optional if using Google)
+            google_api_key: Google Gemini API key (optional if using OpenAI)
+            blip_model: BLIP model variant (default: "Salesforce/blip-vqa-base")
+            alpha: Weight for visual score (if None or use_dynamic_alpha is True, uses entropy)
+            use_dynamic_alpha: Whether to calculate alpha dynamically from score distribution entropy
             normalize_scores: If True, normalize scores before fusion
             blip_prefix: Prefix for BLIP text encoding from KB
+            vlm_provider: VLM provider ('google' or 'openai')
+            embedding_provider: Text embedding provider ('google' or 'openai')
+            embedding_model: Text embedding model name
         """
-        self.vlm = VisualDescriptionGenerator(openai_api_key)
+        self.vlm_provider = vlm_provider
+        self.vlm = VisualDescriptionGenerator(
+            openai_api_key=openai_api_key,
+            google_api_key=google_api_key,
+        )
         self.matcher = BLIPLLMFusionMatcher(
             openai_api_key=openai_api_key,
+            google_api_key=google_api_key,
             blip_model=blip_model,
             alpha=alpha,
+            use_dynamic_alpha=use_dynamic_alpha,
             normalize_scores=normalize_scores,
             blip_prefix=blip_prefix,
+            embedding_provider=embedding_provider,
+            embedding_model=embedding_model,
         )
 
     def predict(
@@ -48,7 +67,8 @@ class WildMatchBLIPLLMFusion:
         image_path: str,
         knowledge_base: Dict[str, Dict],
         n_captions: int = 1,
-        vlm_model: str = "gpt-4o-mini",
+        vlm_model: str = "gemini-3.5-flash",
+        descriptions: Optional[list] = None,
         verbose: bool = False,
     ) -> Dict:
         """
@@ -59,6 +79,7 @@ class WildMatchBLIPLLMFusion:
             knowledge_base: Knowledge base dictionary
             n_captions: Number of captions for self-consistency
             vlm_model: VLM model for description generation
+            descriptions: Pre-generated captions (optional, avoids re-generation)
             verbose: If True, print progress
 
         Returns:
@@ -68,12 +89,17 @@ class WildMatchBLIPLLMFusion:
             print(f"[WildMatch-BLIP-LLM-Fusion]")
             print(f"  Alpha (visual weight): {self.matcher.alpha}")
             print(f"  BLIP model: {self.matcher.blip.model_name}")
-            print(f"  Generating {n_captions} caption(s)...")
 
-        # 1. Generate image descriptions with VLM
-        descriptions = self.vlm.generate_visual_description(
-            image_path, model=vlm_model, num_samples=n_captions
-        )
+        # 1. Generate or use existing image descriptions
+        if descriptions is None:
+            if verbose:
+                print(f"  Generating {n_captions} caption(s) using {self.vlm_provider}/{vlm_model}...")
+            descriptions = self.vlm.generate_visual_description(
+                image_path,
+                model=vlm_model,
+                num_samples=n_captions,
+                provider=self.vlm_provider,
+            )
 
         if not descriptions or len(descriptions) == 0:
             return {
@@ -84,12 +110,13 @@ class WildMatchBLIPLLMFusion:
 
         if verbose and n_captions > 1:
             for i, desc in enumerate(descriptions, 1):
-                print(f"    Caption {i}: {desc[:100]}...")
+                if desc:
+                    print(f"    Caption {i}: {desc[:100]}...")
 
         # 2. Match using BLIP-LLM fusion
         if verbose:
             print(f"  Computing BLIP visual scores...")
-            print(f"  Computing textual embedding scores...")
+            print(f"  Computing textual embedding scores ({self.matcher.embedding_provider})...")
             print(f"  Fusing scores...")
 
         if n_captions == 1:
@@ -99,6 +126,9 @@ class WildMatchBLIPLLMFusion:
                 image_description=descriptions[0],
                 knowledge_base=knowledge_base,
             )
+            # Add all_predictions for consistency
+            result["all_predictions"] = [result["prediction"]]
+            result["vote_counts"] = {result["prediction"]: 1}
         else:
             # Self-consistency with voting
             result = self.matcher.predict_with_voting(
@@ -106,6 +136,8 @@ class WildMatchBLIPLLMFusion:
                 image_descriptions=descriptions,
                 knowledge_base=knowledge_base,
             )
+
+        result["captions"] = descriptions
 
         if verbose:
             print(f"\n  ✓ Prediction: {result['prediction']}")

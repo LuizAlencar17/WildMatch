@@ -1,33 +1,82 @@
 """
 BLIP-only Matcher.
-Uses raw BLIP visual similarity for species matching without LLM fusion.
+Uses BLIP VQA question-answering and candidate answer ranking for zero-shot species matching.
 """
 
 import numpy as np
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from .blip_interface import BLIPInterface
 
 
+# Curated synonyms and natural names for camera-trap wildlife datasets
+SPECIES_SYNONYMS = {
+    # Caltech
+    "raccoon": ["raccoon", "procyon lotor"],
+    "coyote": ["coyote", "wolf", "canid"],
+    "deer": ["deer", "stag", "doe", "fawn"],
+    "rabbit": ["rabbit", "hare", "bunny"],
+    "bobcat": ["bobcat", "lynx", "wildcat"],
+    "bird": ["bird", "quail", "crow"],
+    "squirrel": ["squirrel", "chipmunk"],
+    "rodent": ["rodent", "rat", "mouse", "groundhog"],
+    "skunk": ["skunk"],
+    "lizard": ["lizard", "reptile", "gecko"],
+    # Serengeti
+    "hyenaspotted": ["hyena", "spotted hyena"],
+    "gazellethomsons": ["gazelle", "thomson's gazelle", "antelope"],
+    "warthog": ["warthog", "wild boar", "pig"],
+    "guineafowl": ["guinea fowl", "guineafowl", "bird"],
+    "dikdik": ["dik-dik", "dikdik", "small antelope"],
+    "hartebeest": ["hartebeest", "antelope"],
+    "impala": ["impala", "antelope", "gazelle"],
+    "zebra": ["zebra"],
+    "elephant": ["elephant"],
+    "giraffe": ["giraffe"],
+    "buffalo": ["buffalo", "water buffalo", "bison"],
+    "ostrich": ["ostrich", "bird"],
+    "cheetah": ["cheetah"],
+    "baboon": ["baboon", "monkey"],
+    "hippopotamus": ["hippopotamus", "hippo"],
+    # WCS
+    "equus quagga": ["plains zebra", "zebra"],
+    "bos taurus": ["cattle", "cow", "bull"],
+    "loxodonta africana": ["african bush elephant", "elephant"],
+    "mitu tuberosum": ["razor-billed curassow", "curassow", "bird"],
+    "macaca nemestrina": ["southern pig-tailed macaque", "macaque", "monkey"],
+    "tapirus terrestris": ["south american tapir", "tapir"],
+    "argusianus argus": ["great argus", "pheasant", "bird"],
+    "psophia leucoptera": ["pale-winged trumpeter", "white-winged trumpeter", "trumpeter", "bird"],
+    "panthera onca": ["jaguar", "panther", "big cat"],
+    "hystrix brachyura": ["malayan porcupine", "porcupine"],
+}
+
+
 class BLIPMatcher:
-    """Match species using pure BLIP visual embeddings."""
+    """Match species using BLIP VQA candidate ranking."""
 
     def __init__(
         self,
-        blip_model: str = "Salesforce/blip-itm-base-coco",
+        blip_model: str = "Salesforce/blip-vqa-base",
         normalize_scores: bool = True,
         blip_prefix: str = "a camera trap image of an animal. ",
+        question: str = "what animal is this?",
+        eval_method: str = "rank",
     ):
         """
         Initialize BLIP Matcher.
 
         Args:
-            blip_model: BLIP model variant
+            blip_model: BLIP model variant (default: "Salesforce/blip-vqa-base")
             normalize_scores: If True, normalize scores to [0, 1] range
-            blip_prefix: Prefix for BLIP text encoding
+            blip_prefix: Prefix for BLIP text encoding (legacy support)
+            question: Natural language question for VQA scoring
+            eval_method: Evaluation method ('rank' or 'generate')
         """
         self.blip = BLIPInterface(model_name=blip_model)
         self.normalize_scores = normalize_scores
         self.blip_prefix = blip_prefix
+        self.question = question
+        self.eval_method = eval_method
 
     def normalize_score_dict(self, scores: Dict[str, float]) -> Dict[str, float]:
         """
@@ -49,74 +98,64 @@ class BLIPMatcher:
         if max_val - min_val == 0:
             return {k: 1.0 for k in scores.keys()}
 
-        return {k: (v - min_val) / (max_val - min_val) for k, v in scores.items()}
+        return {k: float((v - min_val) / (max_val - min_val)) for k, v in scores.items()}
+
+    def build_candidate_answers(
+        self, knowledge_base: Dict[str, Dict]
+    ) -> Dict[str, List[str]]:
+        """
+        Build candidate answers for each species in the knowledge base.
+        """
+        class_answers = {}
+        for species_name, species_info in knowledge_base.items():
+            answers = [species_name.lower()]
+
+            # Add domain synonyms if available
+            sp_key = species_name.lower().replace("-", "").replace("_", "")
+            if species_name.lower() in SPECIES_SYNONYMS:
+                answers.extend(SPECIES_SYNONYMS[species_name.lower()])
+            elif sp_key in SPECIES_SYNONYMS:
+                answers.extend(SPECIES_SYNONYMS[sp_key])
+
+            # Add Wikipedia title if available
+            if isinstance(species_info, dict) and "wikipedia_title" in species_info:
+                wiki_title = str(species_info["wikipedia_title"]).lower().strip()
+                if wiki_title and wiki_title not in answers:
+                    answers.append(wiki_title)
+
+            # Deduplicate maintaining order
+            class_answers[species_name] = list(dict.fromkeys(answers))
+        return class_answers
 
     def compute_scores(
         self, image_path: str, knowledge_base: Dict[str, Dict]
     ) -> Dict[str, float]:
         """
-        Compute visual similarity scores using BLIP.
+        Compute species scores using BLIP VQA candidate ranking.
 
         Args:
             image_path: Path to image
             knowledge_base: Knowledge base dictionary with species info
 
         Returns:
-            Dictionary of species -> similarity score
+            Dictionary of species -> score
         """
-        # Encode image with BLIP
-        image_embedding = self.blip.encode_image(image_path, normalize=True)
-
-        # Prepare species descriptions
-        species_texts = []
-        species_names = []
-
-        for species_name, species_info in knowledge_base.items():
-            species_names.append(species_name)
-
-            # Create descriptive text from KB
-            if isinstance(species_info, dict):
-                description = species_info.get("description", species_name)
-                summary = species_info.get("summary", "")
-                appearance = species_info.get("appearance", "")
-
-                # Combine available info
-                full_text = f"{self.blip_prefix}{species_name}. "
-                if appearance:
-                    full_text += f"Appearance: {appearance} "
-                if description:
-                    full_text += f"{description}"
-            else:
-                full_text = f"{self.blip_prefix}{species_name}"
-
-            species_texts.append(full_text)
-
-        # Encode all species descriptions
-        species_embeddings = self.blip.encode_text(
-            species_texts, normalize=True
+        class_answers = self.build_candidate_answers(knowledge_base)
+        raw_scores = self.blip.compute_vqa_scores(
+            image_path=image_path,
+            class_answers=class_answers,
+            question=self.question,
         )
 
-        # Handle both single and multiple embeddings
-        if species_embeddings.ndim == 1:
-            species_embeddings = species_embeddings.reshape(1, -1)
-
-        # Compute similarities
-        scores = {}
-        for species_name, species_embedding in zip(species_names, species_embeddings):
-            similarity = self.blip.compute_similarity(image_embedding, species_embedding)
-            scores[species_name] = float(similarity)
-
-        # Normalize if requested
         if self.normalize_scores:
-            scores = self.normalize_score_dict(scores)
-
-        return scores
+            return self.normalize_score_dict(raw_scores)
+        return raw_scores
 
     def match(
         self, image_path: str, knowledge_base: Dict[str, Dict]
     ) -> Dict:
         """
-        Perform species matching using BLIP similarity only.
+        Perform species matching using BLIP VQA candidate scoring.
 
         Args:
             image_path: Path to image
@@ -125,10 +164,8 @@ class BLIPMatcher:
         Returns:
             Dictionary with prediction, confidence, and scores
         """
-        # Compute scores
         scores = self.compute_scores(image_path, knowledge_base)
 
-        # Get top prediction
         if not scores:
             return {
                 "prediction": None,
@@ -139,8 +176,15 @@ class BLIPMatcher:
         best_species = max(scores, key=scores.get)
         best_score = scores[best_species]
 
+        # Top 5 matches for diagnostics
+        sorted_scores = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+        top_matches = [
+            {"species": sp, "score": sc} for sp, sc in sorted_scores[:5]
+        ]
+
         return {
             "prediction": best_species,
-            "confidence": best_score,
+            "confidence": float(best_score),
             "visual_scores": scores,
+            "top_matches": top_matches,
         }

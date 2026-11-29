@@ -1,6 +1,6 @@
 """
 WildMatch-BLIP Pipeline.
-Zero-shot classification using pure BLIP visual embeddings.
+Zero-shot classification using BLIP VQA candidate ranking.
 """
 
 import sys
@@ -13,11 +13,11 @@ from src.matcher_blip import BLIPMatcher
 
 
 class WildMatchBLIP:
-    """WildMatch pipeline with pure BLIP visual matching."""
+    """WildMatch pipeline with BLIP visual matching."""
 
     def __init__(
         self,
-        blip_model: str = "Salesforce/blip-itm-base-coco",
+        blip_model: str = "Salesforce/blip-vqa-base",
         normalize_scores: bool = True,
         blip_prefix: str = "a camera trap image of an animal. ",
     ):
@@ -25,7 +25,7 @@ class WildMatchBLIP:
         Initialize WildMatch-BLIP pipeline.
 
         Args:
-            blip_model: BLIP model variant
+            blip_model: BLIP model variant (default: "Salesforce/blip-vqa-base")
             normalize_scores: If True, normalize scores to [0, 1] range
             blip_prefix: Prefix for BLIP text encoding from KB
         """
@@ -58,9 +58,8 @@ class WildMatchBLIP:
         if verbose:
             print(f"[WildMatch-BLIP]")
             print(f"  BLIP model: {self.matcher.blip.model_name}")
-            print(f"  Computing visual similarity scores...")
+            print(f"  Computing VQA visual ranking scores...")
 
-        # Run pure BLIP matching
         result = self.matcher.match(image_path, knowledge_base)
 
         if verbose:
@@ -68,16 +67,9 @@ class WildMatchBLIP:
             print(f"    Confidence: {result['confidence']:.2%}")
 
             # Show top 3 predictions
-            if result["visual_scores"]:
-                sorted_scores = sorted(
-                    result["visual_scores"].items(), key=lambda x: x[1], reverse=True
-                )
-                print(f"    Top 3 matches:")
-                for i, (species, score) in enumerate(sorted_scores[:3], 1):
-                    print(f"      {i}. {species}: {score:.3f}")
+            if "top_matches" in result:
+                print(f"\n  Top 3 Candidates:")
+                for match in result["top_matches"][:3]:
+                    print(f"    - {match['species']}: {match['score']:.4f}")
 
         return result
-
-    def clear_cache(self):
-        """No-op for interface compatibility."""
-        pass

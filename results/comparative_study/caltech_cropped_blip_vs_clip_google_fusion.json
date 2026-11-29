@@ -1,0 +1,105 @@
+{
+  "dataset": "caltech",
+  "image_type": "cropped",
+  "total_test_samples": 30,
+  "vlm_model": "gemini-3.5-flash",
+  "embedding_model": "gemini-embedding-001",
+  "clip_model": "ViT-B/32",
+  "blip_model": "Salesforce/blip-vqa-base",
+  "clip_metrics": {
+    "accuracy": 0.36666666666666664,
+    "macro_precision": 0.3991341991341991,
+    "macro_recall": 0.36666666666666664,
+    "macro_f1": 0.35523809523809524,
+    "top_3_accuracy": 0.6333333333333333,
+    "mean_alpha": 0.5020002214124524,
+    "mean_h_visual": 2.2567264903421025,
+    "mean_h_textual": 2.257776322671377,
+    "total_correct": 11
+  },
+  "blip_metrics": {
+    "accuracy": 0.06666666666666667,
+    "macro_precision": 0.007692307692307693,
+    "macro_recall": 0.06666666666666667,
+    "macro_f1": 0.013793103448275862,
+    "top_3_accuracy": 0.3,
+    "mean_alpha": 0.5257757001870255,
+    "mean_h_visual": 2.2522798644561095,
+    "mean_h_textual": 2.257776322671377,
+    "total_correct": 2
+  },
+  "per_class_performance": {
+    "bird": {
+      "n_samples": 3,
+      "clip_acc": 0.0,
+      "blip_acc": 0.0,
+      "clip_correct": 0,
+      "blip_correct": 0
+    },
+    "bobcat": {
+      "n_samples": 3,
+      "clip_acc": 0.3333333333333333,
+      "blip_acc": 0.0,
+      "clip_correct": 1,
+      "blip_correct": 0
+    },
+    "coyote": {
+      "n_samples": 3,
+      "clip_acc": 0.0,
+      "blip_acc": 0.0,
+      "clip_correct": 0,
+      "blip_correct": 0
+    },
+    "deer": {
+      "n_samples": 3,
+      "clip_acc": 0.6666666666666666,
+      "blip_acc": 0.0,
+      "clip_correct": 2,
+      "blip_correct": 0
+    },
+    "lizard": {
+      "n_samples": 3,
+      "clip_acc": 0.6666666666666666,
+      "blip_acc": 0.0,
+      "clip_correct": 2,
+      "blip_correct": 0
+    },
+    "rabbit": {
+      "n_samples": 3,
+      "clip_acc": 0.6666666666666666,
+      "blip_acc": 0.0,
+      "clip_correct": 2,
+      "blip_correct": 0
+    },
+    "raccoon": {
+      "n_samples": 3,
+      "clip_acc": 0.3333333333333333,
+      "blip_acc": 0.6666666666666666,
+      "clip_correct": 1,
+      "blip_correct": 2
+    },
+    "rodent": {
+      "n_samples": 3,
+      "clip_acc": 0.0,
+      "blip_acc": 0.0,
+      "clip_correct": 0,
+      "blip_correct": 0
+    },
+    "skunk": {
+      "n_samples": 3,
+      "clip_acc": 0.3333333333333333,
+      "blip_acc": 0.0,
+      "clip_correct": 1,
+      "blip_correct": 0
+    },
+    "squirrel": {
+      "n_samples": 3,
+      "clip_acc": 0.6666666666666666,
+      "blip_acc": 0.0,
+      "clip_correct": 2,
+      "blip_correct": 0
+    }
+  },
+  "winner": "CLIP-LLM-Fusion",
+  "accuracy_margin": 0.3
+}

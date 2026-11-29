@@ -27,6 +27,7 @@ class CLIPInterface:
             self.device = device
 
         print(f"Loading CLIP model: {model_name} on {self.device}")
+        self.model_name = model_name
         self.model, self.preprocess = clip.load(model_name, device=self.device)
         self.model.eval()
 

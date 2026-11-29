@@ -1,0 +1,119 @@
+{
+  "dataset": "serengeti",
+  "image_type": "full",
+  "total_test_samples": 36,
+  "vlm_model": "gemini-3.5-flash",
+  "embedding_model": "gemini-embedding-001",
+  "clip_model": "ViT-B/32",
+  "blip_model": "Salesforce/blip-vqa-base",
+  "clip_metrics": {
+    "accuracy": 0.4444444444444444,
+    "macro_precision": 0.3650793650793651,
+    "macro_recall": 0.4444444444444445,
+    "macro_f1": 0.3530228758169935,
+    "top_3_accuracy": 0.5833333333333334,
+    "mean_alpha": 0.4938690145622517,
+    "mean_h_visual": 2.438914905458525,
+    "mean_h_textual": 2.438608294849591,
+    "total_correct": 16
+  },
+  "blip_metrics": {
+    "accuracy": 0.1388888888888889,
+    "macro_precision": 0.11944444444444445,
+    "macro_recall": 0.13888888888888887,
+    "macro_f1": 0.0845959595959596,
+    "top_3_accuracy": 0.2222222222222222,
+    "mean_alpha": 0.47168287356838295,
+    "mean_h_visual": 2.442990808728363,
+    "mean_h_textual": 2.438608294849591,
+    "total_correct": 5
+  },
+  "per_class_performance": {
+    "baboon": {
+      "n_samples": 3,
+      "clip_acc": 0.0,
+      "blip_acc": 0.3333333333333333,
+      "clip_correct": 0,
+      "blip_correct": 1
+    },
+    "buffalo": {
+      "n_samples": 3,
+      "clip_acc": 1.0,
+      "blip_acc": 0.0,
+      "clip_correct": 3,
+      "blip_correct": 0
+    },
+    "cheetah": {
+      "n_samples": 3,
+      "clip_acc": 1.0,
+      "blip_acc": 0.0,
+      "clip_correct": 3,
+      "blip_correct": 0
+    },
+    "elephant": {
+      "n_samples": 3,
+      "clip_acc": 0.0,
+      "blip_acc": 0.0,
+      "clip_correct": 0,
+      "blip_correct": 0
+    },
+    "giraffe": {
+      "n_samples": 3,
+      "clip_acc": 0.6666666666666666,
+      "blip_acc": 0.0,
+      "clip_correct": 2,
+      "blip_correct": 0
+    },
+    "guineafowl": {
+      "n_samples": 3,
+      "clip_acc": 0.0,
+      "blip_acc": 0.0,
+      "clip_correct": 0,
+      "blip_correct": 0
+    },
+    "hippopotamus": {
+      "n_samples": 3,
+      "clip_acc": 1.0,
+      "blip_acc": 0.0,
+      "clip_correct": 3,
+      "blip_correct": 0
+    },
+    "hyenaspotted": {
+      "n_samples": 3,
+      "clip_acc": 0.3333333333333333,
+      "blip_acc": 1.0,
+      "clip_correct": 1,
+      "blip_correct": 3
+    },
+    "impala": {
+      "n_samples": 3,
+      "clip_acc": 0.6666666666666666,
+      "blip_acc": 0.3333333333333333,
+      "clip_correct": 2,
+      "blip_correct": 1
+    },
+    "ostrich": {
+      "n_samples": 3,
+      "clip_acc": 0.0,
+      "blip_acc": 0.0,
+      "clip_correct": 0,
+      "blip_correct": 0
+    },
+    "warthog": {
+      "n_samples": 3,
+      "clip_acc": 0.6666666666666666,
+      "blip_acc": 0.0,
+      "clip_correct": 2,
+      "blip_correct": 0
+    },
+    "zebra": {
+      "n_samples": 3,
+      "clip_acc": 0.0,
+      "blip_acc": 0.0,
+      "clip_correct": 0,
+      "blip_correct": 0
+    }
+  },
+  "winner": "CLIP-LLM-Fusion",
+  "accuracy_margin": 0.3055555555555555
+}

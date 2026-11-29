@@ -1,25 +1,63 @@
 """
 LLM matching module for species identification.
+Supports both Google Gemini models and OpenAI GPT models.
 """
 
+import os
 from typing import Dict, Optional
-from openai import OpenAI
+
+try:
+    from openai import OpenAI
+except ImportError:
+    OpenAI = None
+
+try:
+    from google import genai
+    from google.genai import types
+except ImportError:
+    genai = None
+    types = None
 
 
 class SpeciesMatcher:
-    """Match visual descriptions to species using LLM."""
+    """Match visual descriptions to species using LLMs."""
 
-    def __init__(self, openai_api_key: str):
+    def __init__(
+        self,
+        openai_api_key: Optional[str] = None,
+        google_api_key: Optional[str] = None,
+    ):
         """
         Initialize the species matcher.
 
         Args:
-            openai_api_key: OpenAI API key
+            openai_api_key: OpenAI API key (defaults to OPENAI_API_KEY env var)
+            google_api_key: Google Gemini API key (defaults to GOOGLE_API_KEY or GEMINI_API_KEY env var)
         """
-        self.client = OpenAI(api_key=openai_api_key)
+        self.openai_api_key = openai_api_key or os.getenv("OPENAI_API_KEY")
+        self.google_api_key = (
+            google_api_key
+            or os.getenv("GOOGLE_API_KEY")
+            or os.getenv("GEMINI_API_KEY")
+        )
+
+        self.openai_client = None
+        if self.openai_api_key and OpenAI is not None:
+            self.openai_client = OpenAI(api_key=self.openai_api_key)
+
+        self.google_client = None
+        if self.google_api_key and genai is not None:
+            self.google_client = genai.Client(api_key=self.google_api_key)
+
+        # Backward compatibility attribute
+        self.client = self.openai_client
 
     def match_caption_to_species(
-        self, caption: str, knowledge_base: Dict[str, Dict], model: str = "gpt-4o-mini"
+        self,
+        caption: str,
+        knowledge_base: Dict[str, Dict],
+        model: str = "gemini-3.5-flash",
+        provider: Optional[str] = None,
     ) -> Optional[str]:
         """
         Use LLM to match a visual description to the most likely species.
@@ -28,11 +66,24 @@ class SpeciesMatcher:
         Args:
             caption: Visual description of the animal
             knowledge_base: Dict mapping species to descriptions
-            model: OpenAI model to use
+            model: Model to use (e.g., 'gemini-3.5-flash', 'gpt-4o-mini')
+            provider: Explicit provider ('google' or 'openai'). If None, automatically inferred.
 
         Returns:
             Predicted species name
         """
+        # Determine provider
+        if provider is None:
+            model_lower = model.lower()
+            if "gemini" in model_lower:
+                provider = "google"
+            elif "gpt" in model_lower:
+                provider = "openai"
+            elif self.google_client is not None:
+                provider = "google"
+            else:
+                provider = "openai"
+
         # Format knowledge base
         kb_text_lines = []
         species_names = []
@@ -61,16 +112,43 @@ Task:
 """
 
         try:
-            completion = self.client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": system_msg},
-                    {"role": "user", "content": user_msg},
-                ],
-                temperature=0.0,
-            )
+            if provider == "google":
+                if self.google_client is None:
+                    raise ValueError(
+                        "Google GenAI client not initialized. Set GOOGLE_API_KEY or GEMINI_API_KEY."
+                    )
 
-            answer = completion.choices[0].message.content.strip()
+                config = (
+                    types.GenerateContentConfig(
+                        system_instruction=system_msg,
+                        temperature=0.0,
+                    )
+                    if types is not None
+                    else None
+                )
+
+                response = self.google_client.models.generate_content(
+                    model=model,
+                    contents=user_msg,
+                    config=config,
+                )
+                answer = response.text.strip() if response and response.text else ""
+
+            else:
+                if self.openai_client is None:
+                    raise ValueError(
+                        "OpenAI client not initialized. Set OPENAI_API_KEY."
+                    )
+
+                completion = self.openai_client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": system_msg},
+                        {"role": "user", "content": user_msg},
+                    ],
+                    temperature=0.0,
+                )
+                answer = completion.choices[0].message.content.strip()
 
             # Post-process to ensure it's one of the species names
             if answer not in species_names:
