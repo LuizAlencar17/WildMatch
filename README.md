@@ -1,233 +1,241 @@
 # WildMatch: Zero-Shot Wildlife Species Classification
 
-WildMatch is a zero-shot species classification system for wildlife camera trap images. The project implements five distinct approaches for identifying animal species without requiring labeled training data, enabling comprehensive comparison of pure LLM, vision-language fusion, and raw vision model strategies.
+WildMatch is a zero-shot species classification system for wildlife camera trap images. The project implements multimodal approaches for identifying animal species without requiring labeled training data, enabling comprehensive comparison of pure vision models, vision-language fusion, and multi-provider LLM strategies.
+
+---
+
+## 🚀 Unified CLI Application (`app.py`)
+
+All classification pipelines, model combinations, and datasets are centralized into a single, unified entry point: **`app.py`**.
+
+```bash
+python3 app.py --dataset serengeti --image_type full --vlm blip --llm gemini-3.5-flash-lite
+```
+
+### Supported Parameters:
+- **`--dataset`**: `serengeti`, `caltech`, `wcs` (default: `serengeti`)
+- **`--image_type`**: `full`, `cropped` (default: `full`)
+- **`--vlm`**: `blip`, `clip` (default: `blip`)
+- **`--llm`**: `gemini-3.5-flash-lite`, `gpt-4o-mini`, `none` (default: `gemini-3.5-flash-lite`)
+- **`--samples`**: Number of images to evaluate (default: `20`, use `-1` or `0` for all)
+- **`--alpha`**: Static visual weight in `[0.0, 1.0]` (default: `None`, uses dynamic entropy-based weighting)
+- **`--no_dynamic_alpha`**: Disable dynamic entropy weighting and fall back to static alpha
+- **`--output`**: Custom path for saving predictions CSV
+- **`--verbose`**: Enable detailed per-image diagnostic output
+
+---
+
+## 🎯 Running Models Stand-Alone (Pure Visual / No Fusion)
+
+To run **BLIP** or **CLIP** in pure visual mode without generating VLM descriptions or requiring an LLM/API key, pass **`--llm none`**:
+
+### CLI Usage:
+
+#### 1. BLIP Stand-Alone (Zero-Shot VQA Candidate Ranking)
+```bash
+python3 app.py --dataset serengeti --image_type full --vlm blip --llm none
+```
+
+#### 2. CLIP Stand-Alone (Zero-Shot Visual Embeddings)
+```bash
+python3 app.py --dataset serengeti --image_type full --vlm clip --llm none
+```
+
+> **Note:** Stand-alone mode runs **100% locally and offline**. No `GOOGLE_API_KEY` or `OPENAI_API_KEY` is required.
+
+### Python API Usage:
+
+#### Using `run_wildmatch`:
+```python
+from src.runner import run_wildmatch
+
+accuracy, df_predictions = run_wildmatch(
+    dataset="serengeti",
+    image_type="full",
+    vlm="blip",      # or "clip"
+    llm="none",      # disables LLM fusion
+    samples=20,
+)
+print(f"Stand-alone Accuracy: {accuracy:.2%}")
+```
+
+#### Using Pipelines Directly:
+```python
+from pipelines import WildMatchBLIP, WildMatchCLIP
+from src.utils import load_json
+
+# 1. Load Knowledge Base
+kb = load_json("data/serengeti/knowledge_base.json")
+
+# 2. Instantiate pipeline
+pipeline = WildMatchBLIP()  # or WildMatchCLIP()
+
+# 3. Predict single image
+result = pipeline.predict(
+    image_path="data/serengeti/images/.../sample.jpg",
+    knowledge_base=kb,
+    verbose=True,
+)
+
+print("Predicted Species:", result["prediction"])
+print("Confidence:", result["confidence"])
+```
+
+---
+
+## 🖼️ Image Preprocessing Standard (224x224)
+
+Whenever any model receives an image (BLIP, CLIP, Google Gemini, OpenAI GPT, etc.), it is automatically resized to **224x224 pixels** using high-quality Lanczos resampling (`Image.Resampling.LANCZOS`).
+- Standardized across `src/models/blip.py`, `src/models/clip.py`, and `src/models/vlm.py`.
+- Minimizes token consumption for external API calls and matches vision encoder architectures.
 
 ---
 
 ## Project Approaches
 
-### Approach 1: WildMatch (LLM-Based) - `main.py`
+### Approach 1: WildMatch-BLIP-LLM-Fusion
 
 **Pipeline Overview:**
-The standard WildMatch pipeline uses a pure LLM-based approach with majority voting for species classification.
-
-**How It Works:**
-1. **Knowledge Base Construction**: Retrieves species information from Wikipedia using an LLM to extract key visual characteristics, habitat details, and distinguishing features
-2. **Image Captioning**: Generates multiple natural language captions (default: 3) describing the image using a Vision-Language Model (VLM)
-3. **LLM Matching**: For each caption, uses an LLM to compare the description against the knowledge base and predict the most likely species
-4. **Majority Voting**: Aggregates predictions across all captions and selects the species with the most votes as the final prediction
-
-**Key Components:**
-- **Knowledge Base Builder**: Constructs species profiles from Wikipedia
-- **VLM (Vision-Language Model)**: GPT-4o-mini for image captioning
-- **LLM Matcher**: GPT-4o-mini for text-based species matching
-- **Voting System**: Majority vote across multiple captions
+Combines BLIP visual candidate likelihood ranking with textual LLM descriptions and embeddings using dynamic entropy-based weighting.
 
 **Execution:**
 ```bash
-python main.py --dataset serengeti --image_type full
+# BLIP + Google Gemini (default)
+python3 app.py --dataset serengeti --image_type full --vlm blip --llm gemini-3.5-flash-lite
+
+# BLIP + OpenAI GPT-4o-mini
+python3 app.py --dataset serengeti --image_type full --vlm blip --llm gpt-4o-mini
 ```
 
-**Arguments:**
-- `--dataset`: Dataset to use (`serengeti`, `wcs`, or `caltech`)
-- `--image_type`: Image type (`full` or `cropped`)
+**Key Components:**
+- **Visual Path (BLIP)**: Evaluates conditional log-likelihood of candidate species names and synonyms via VQA decoder cross-attention.
+- **Textual Path (LLM)**: Generates detailed visual descriptions and computes semantic similarity against Wikipedia Knowledge Base embeddings.
+- **Dynamic Entropy Fusion**: Weight $\alpha$ is calculated on a per-sample basis from distribution entropy: higher visual certainty increases visual weight, and vice versa.
 
 ---
 
-### Approach 2: WildMatch-CLIP-LLM-Fusion - `main_clip_fusion.py`
+### Approach 2: WildMatch-CLIP-LLM-Fusion
 
 **Pipeline Overview:**
-An enhanced approach that fuses visual similarity scores from CLIP with textual LLM predictions for improved accuracy.
-
-**How It Works:**
-1. **Knowledge Base Loading**: Uses the same Wikipedia-based knowledge base as Approach 1
-2. **Dual-Modal Scoring**:
-   - **Visual Path (CLIP)**: Computes image-text similarity scores between the input image and species descriptions using CLIP embeddings
-   - **Textual Path (LLM)**: Generates captions and uses LLM matching as in Approach 1
-3. **Score Fusion**: Combines visual and textual scores using a weighted fusion:
-   ```
-   final_score = α × visual_score + (1 - α) × textual_score
-   ```
-   where α (alpha) controls the balance between visual and textual information
-4. **Prediction**: Selects the species with the highest fused score
-
-**Key Components:**
-- **CLIP Model**: ViT-L/14 for visual-textual similarity
-- **Alpha Parameter**: Visual weight (default: 0.7, meaning 70% visual, 30% textual)
-- **Score Normalization**: Normalizes scores before fusion for balanced weighting
-- **VLM + LLM**: Same as Approach 1 for the textual component
+Fuses zero-shot CLIP visual embeddings with textual LLM predictions using dynamic entropy-based weighting.
 
 **Execution:**
 ```bash
-python main_clip_fusion.py --dataset serengeti --image_type full
+# CLIP + Google Gemini (default)
+python3 app.py --dataset serengeti --image_type full --vlm clip --llm gemini-3.5-flash-lite
+
+# CLIP + OpenAI GPT-4o-mini
+python3 app.py --dataset caltech --image_type cropped --vlm clip --llm gpt-4o-mini
 ```
 
-**Arguments:**
-- `--dataset`: Dataset to use (`serengeti`, `wcs`, or `caltech`)
-- `--image_type`: Image type (`full` or `cropped`)
-
-**Default Configuration:**
-- Alpha (visual weight): 0.7
-- CLIP model: ViT-L/14
-- Number of captions: 3
-- Score normalization: Enabled
+**Key Components:**
+- **Visual Path (CLIP)**: ViT-L/14 image embeddings compared with species description text embeddings via cosine similarity.
+- **Textual Path (LLM)**: Detailed caption generation and embedding similarity matching.
+- **Dynamic Entropy Fusion**: Dynamically balances visual and textual scores based on relative certainty.
 
 ---
 
-### Approach 3: WildMatch-BLIP-LLM-Fusion - `main_blip_fusion.py`
+### Approach 3: WildMatch-BLIP (Stand-Alone Baseline)
 
 **Pipeline Overview:**
-Similar to Approach 2, but uses BLIP (Bootstrapping Language-Image Pre-training) instead of CLIP for visual-textual fusion.
-
-**How It Works:**
-1. **Knowledge Base Loading**: Uses the same Wikipedia-based knowledge base as Approaches 1 and 2
-2. **Dual-Modal Scoring**:
-   - **Visual Path (BLIP)**: Computes image-text similarity scores using BLIP embeddings between the input image and species descriptions
-   - **Textual Path (LLM)**: Generates captions and uses LLM matching as in Approach 1
-3. **Score Fusion**: Combines visual and textual scores using weighted fusion:
-   ```
-   final_score = α × visual_score + (1 - α) × textual_score
-   ```
-   where α (alpha) controls the balance between visual and textual information
-4. **Prediction**: Selects the species with the highest fused score
-
-**Key Components:**
-- **BLIP Model**: Salesforce/blip-image-captioning-large for visual-textual similarity
-- **Alpha Parameter**: Visual weight (default: 0.7, meaning 70% visual, 30% textual)
-- **Score Normalization**: Normalizes scores before fusion for balanced weighting
-- **VLM + LLM**: Same as Approaches 1 and 2 for the textual component
+Pure BLIP visual candidate ranking for zero-shot species classification without language model generation.
 
 **Execution:**
 ```bash
-python main_blip_fusion.py --dataset serengeti --image_type full
+python3 app.py --dataset serengeti --image_type full --vlm blip --llm none
 ```
 
-**Arguments:**
-- `--dataset`: Dataset to use (`serengeti`, `wcs`, or `caltech`)
-- `--image_type`: Image type (`full` or `cropped`)
+**Key Components:**
+- **Model**: `Salesforce/blip-vqa-base`
+- **Scoring**: Min-max normalized log-likelihood across species candidate tokens.
+- **No API Required**: Fast, cost-effective, local inference.
 
-**Default Configuration:**
-- Alpha (visual weight): 0.7
-- BLIP model: Salesforce/blip-image-captioning-large
-- Number of captions: 3
-- Score normalization: Enabled
+---
 
-### Approach 4: WildMatch-CLIP (Raw) - `main_clip.py`
+### Approach 4: WildMatch-CLIP (Stand-Alone Baseline)
 
 **Pipeline Overview:**
-Pure CLIP visual similarity for zero-shot classification without LLM fusion.
-
-**How It Works:**
-1. **Knowledge Base Loading**: Uses the same Wikipedia-based knowledge base
-2. **Visual Matching Only**: Encodes input image with CLIP, encodes all species descriptions, computes cosine similarity scores
-3. **Prediction**: Selects species with highest similarity score
-
-**Key Components:**
-- **CLIP Model**: ViT-L/14 for visual-textual similarity
-- **Score Normalization**: Normalizes scores to [0, 1] range
-- **No API Required**: No VLM or LLM calls needed
+Pure CLIP visual similarity for zero-shot classification without LLM captioning.
 
 **Execution:**
 ```bash
-python main_clip.py --dataset serengeti --image_type full
+python3 app.py --dataset serengeti --image_type full --vlm clip --llm none
 ```
-
-**Arguments:**
-- `--dataset`: Dataset to use (`serengeti`, `wcs`, or `caltech`)
-- `--image_type`: Image type (`full` or `cropped`)
-
----
-
-### Approach 5: WildMatch-BLIP (Raw) - `main_blip.py`
-
-**Pipeline Overview:**
-Pure BLIP visual similarity for zero-shot classification without LLM fusion.
-
-**How It Works:**
-1. **Knowledge Base Loading**: Uses the same Wikipedia-based knowledge base
-2. **Visual Matching Only**: Encodes input image with BLIP, encodes all species descriptions, computes cosine similarity scores
-3. **Prediction**: Selects species with highest similarity score
 
 **Key Components:**
-- **BLIP Model**: Salesforce/blip-itm-base-coco for visual-textual similarity
-- **Score Normalization**: Normalizes scores to [0, 1] range
-- **No API Required**: No VLM or LLM calls needed
+- **Model**: `ViT-L/14`
+- **Scoring**: Cosine similarity between image embeddings and species descriptions.
+- **No API Required**: Fast, cost-effective, local inference.
 
-**Execution:**
+---
+
+## Strategy Comparison
+
+| Feature | BLIP-LLM Fusion | CLIP-LLM Fusion | BLIP Stand-Alone | CLIP Stand-Alone |
+|---------|-----------------|-----------------|------------------|------------------|
+| **Visual Modality** | BLIP VQA Ranking | CLIP Embeddings | BLIP VQA Ranking | CLIP Embeddings |
+| **Textual Modality** | Gemini / GPT Embeddings | Gemini / GPT Embeddings | None | None |
+| **Decision Method** | Dynamic Entropy Fusion | Dynamic Entropy Fusion | Max Visual Score | Max Visual Score |
+| **Input Resolution**| 224x224 (Lanczos) | 224x224 (Lanczos) | 224x224 (Lanczos) | 224x224 (Lanczos) |
+| **Requires API Key**| Yes (Google / OpenAI)| Yes (Google / OpenAI)| **No** (Local) | **No** (Local) |
+| **Speed** | Medium | Medium | Fast | Very Fast |
+| **Primary Use** | High-accuracy inference | High-accuracy inference| Stand-alone baseline | Stand-alone baseline |
+
+---
+
+## Automated Pipelines & Benchmark Studies
+
+### Batch Pipeline Runner (`pipeline.sh`)
+Execute standard benchmark suites across all three datasets (`serengeti`, `caltech`, `wcs`) and modalities (`full`, `cropped`):
+
 ```bash
-python main_blip.py --dataset serengeti --image_type full
+bash pipeline.sh
 ```
 
-**Arguments:**
-- `--dataset`: Dataset to use (`serengeti`, `wcs`, or `caltech`)
-- `--image_type`: Image type (`full` or `cropped`)
+### Statistical Comparative Study (`scripts/compare_blip_vs_clip_fusion.py`)
+Run a multi-dataset comparative benchmark with Wilcoxon signed-rank tests, entropy distribution analysis, and automated boxplot generation:
 
----
-
-## Key Differences
-
-| Feature | Approach 1 (LLM) | Approach 2 (CLIP-Fusion) | Approach 3 (BLIP-Fusion) | Approach 4 (CLIP-Raw) | Approach 5 (BLIP-Raw) |
-|---------|------------------|--------------------------|--------------------------|------------------------|------------------------|
-| **Visual Processing** | Indirect (captions) | Direct (CLIP) | Direct (BLIP) | Direct (CLIP) | Direct (BLIP) |
-| **Textual Processing** | LLM matching | LLM + CLIP fusion | LLM + BLIP fusion | None | None |
-| **Decision Method** | Majority voting | Weighted fusion | Weighted fusion | Direct similarity | Direct similarity |
-| **Requires API Key** | Yes (OpenAI) | Yes (OpenAI) | Yes (OpenAI) | No | No |
-| **Model** | GPT-4o-mini | CLIP ViT-L/14 | BLIP Salesforce | CLIP ViT-L/14 | BLIP Salesforce |
-| **Speed** | Slow | Medium | Medium | Fast | Fast |
-| **Strength** | Rich semantics | Visual-text balance | Captioning-focused | Pure visual baseline | Pure visual baseline |
-| **Use Case** | Reference | Production | Production | Baseline comparison | Baseline comparison |
-
----
-
-## Comparative Study
-
-This project enables a comprehensive comparative study of five different zero-shot approaches:
-1. **Pure LLM approach** (main.py) - Semantic text-based matching with majority voting
-2. **CLIP-LLM fusion** (main_clip_fusion.py) - CLIP visual + LLM textual fusion
-3. **BLIP-LLM fusion** (main_blip_fusion.py) - BLIP visual + LLM textual fusion
-4. **CLIP-Raw** (main_clip.py) - Pure CLIP visual similarity baseline
-5. **BLIP-Raw** (main_blip.py) - Pure BLIP visual similarity baseline
-
-By running all five approaches on the same datasets, you can analyze:
-- **Accuracy Rankings**: Compare all approaches for species classification accuracy
-- **Fusion Value**: Quantify improvement gained by adding LLM to vision models
-- **Raw Model Performance**: Establish pure vision model baselines
-- **Speed Trade-offs**: Visual-only (fast) vs. fusion (slower) approaches
-- **Cost Analysis**: API-free (Approaches 4-5) vs. API-required (Approaches 1-3)
-- **Model Comparison**: CLIP vs. BLIP across different strategy types
-- **Optimal Design**: Determine best approach for your specific use case
+```bash
+python3 scripts/compare_blip_vs_clip_fusion.py --dataset all --image_type all --samples_per_class 5
+```
 
 ---
 
 ## Output
 
-All five approaches generate prediction CSV files in the `results/predictions/` directory following this naming convention:
-- LLM: `{dataset}_{image_type}_predictions.csv`
-- CLIP-LLM Fusion: `{dataset}_{image_type}_clip_fusion_predictions.csv`
-- BLIP-LLM Fusion: `{dataset}_{image_type}_blip_fusion_predictions.csv`
-- CLIP-Raw: `{dataset}_{image_type}_clip_predictions.csv`
-- BLIP-Raw: `{dataset}_{image_type}_blip_predictions.csv`
+Predictions are saved as CSV files in the `results/predictions/` directory following the naming convention:
+`{dataset}_{image_type}_{vlm}_{llm}_predictions.csv`
 
-CSV columns (consistent across all approaches):
-- `image_path`: Full path to the image
+Columns:
+- `image_path`: Full path to the evaluated image
 - `image_id`: Image filename
 - `true_species`: Ground truth species label
 - `predicted_species`: Model prediction
 - `confidence`: Prediction confidence score
-- `visual_scores`: Dictionary of all species scores
-- `correct`: Boolean indicating if prediction matches ground truth
+- `correct`: Boolean indicating match with ground truth
+- `visual_scores`: Serialized dictionary of visual scores
+- `fusion_scores`: Serialized dictionary of fused scores (in fusion mode)
+- `alpha`: Dynamic visual weight applied (in fusion mode)
+- `entropy`: Distribution entropy diagnostics (in fusion mode)
 
 ---
 
-## Prerequisites
+## Prerequisites & Installation
 
 - Python 3.8+
-- Required packages (see `requirements.txt`)
-- For LLM and Fusion approaches: OpenAI API key (set in `.env` file as `OPENAI_API_KEY`)
-- For CLIP models (Approaches 2, 4): `pip install openai-clip torch`
-- For BLIP models (Approaches 3, 5): `pip install transformers torch pillow`
+- PyTorch & Torchvision: `pip install torch torchvision`
+- Transformers & HuggingFace: `pip install transformers`
+- OpenAI CLIP: `pip install openai-clip`
+- Google GenAI SDK: `pip install google-genai` (for Gemini models)
+- OpenAI SDK: `pip install openai` (for GPT models)
+- Utilities: `pip install pillow numpy pandas scipy scikit-learn matplotlib seaborn tqdm python-dotenv`
 
-**Note:** Approaches 4 and 5 (raw models) do NOT require an API key, making them useful for cost-effective baseline comparisons.
+### API Keys (`.env`):
+When using fusion models, configure keys in a `.env` file at the root:
+```ini
+GOOGLE_API_KEY=your_gemini_api_key_here
+OPENAI_API_KEY=your_openai_api_key_here
+```
 
 ---
 
@@ -235,33 +243,49 @@ CSV columns (consistent across all approaches):
 
 ```
 WildMatch/
-├── main.py                          # Approach 1: LLM-based pipeline
-├── main_clip_fusion.py              # Approach 2: CLIP-LLM fusion pipeline
-├── main_blip_fusion.py              # Approach 3: BLIP-LLM fusion pipeline
-├── main_clip.py                     # Approach 4: CLIP-Raw pipeline
-├── main_blip.py                     # Approach 5: BLIP-Raw pipeline
-├── src/                             # Core modules
-│   ├── knowledge_base.py            # Wikipedia-based KB construction
-│   ├── pipeline.py                  # LLM-based prediction
-│   ├── matcher_clip_llm_fusion.py   # CLIP-LLM fusion matcher
-│   ├── matcher_blip_llm_fusion.py   # BLIP-LLM fusion matcher
-│   ├── matcher_clip.py              # CLIP-Raw matcher
-│   ├── matcher_blip.py              # BLIP-Raw matcher
-│   ├── clip_interface.py            # CLIP model interface
-│   ├── blip_interface.py            # BLIP model interface
-│   ├── vlm.py                       # Vision-Language Model interface
-│   └── utils.py                     # Utilities
-├── pipelines/                       # Pipeline implementations
-│   ├── wildmatch_clip_llm_fusion.py # CLIP-LLM fusion pipeline
-│   ├── wildmatch_blip_llm_fusion.py # BLIP-LLM fusion pipeline
-│   ├── wildmatch_clip.py            # CLIP-Raw pipeline
-│   └── wildmatch_blip.py            # BLIP-Raw pipeline
+├── app.py                           # Unified CLI Application (centralized entry point)
+├── pipeline.sh                      # Shell automation script for benchmarks
+├── requirements.txt                 # Dependencies
+├── README.md                        # Project documentation
+├── GEMINI.md                        # Assistant rules and image standards
+│
+├── config/                          # YAML / pipeline configuration files
+│   └── clip_llm_fusion.yaml
+│
 ├── data/                            # Datasets and knowledge bases
 │   ├── serengeti/
 │   ├── wcs/
 │   └── caltech/
-└── results/                         # Prediction outputs
-    └── predictions/
+│
+├── pipelines/                       # Modular prediction pipelines
+│   ├── base.py                      # Base pipeline definition
+│   ├── fusion.py                    # Multimodal fusion (WildMatchFusionPipeline)
+│   └── visual.py                    # Pure visual baselines (WildMatchVisualPipeline)
+│
+├── results/                         # Prediction outputs and comparative study plots
+│   ├── predictions/
+│   └── comparative_study/
+│
+├── scripts/                         # Standalone benchmarks and analysis scripts
+│   └── compare_blip_vs_clip_fusion.py
+│
+├── src/                             # Core library
+│   ├── runner.py                    # Unified execution engine and dispatcher
+│   ├── knowledge_base.py            # Wikipedia-based KB construction
+│   ├── utils.py                     # Centralized math (entropy, alpha) & normalization
+│   ├── models/                      # Unified model interfaces (224x224 standard)
+│   │   ├── blip.py                  # BLIP VQA candidate ranking interface
+│   │   ├── clip.py                  # CLIP image/text embedding interface
+│   │   └── vlm.py                   # Vision-Language Model interface (Gemini / GPT)
+│   └── matchers/                    # Deduplicated species matchers
+│       ├── base.py                  # BaseMatcher (shared normalization & ranking)
+│       ├── fusion.py                # BaseFusionMatcher (shared entropy fusion & embeddings)
+│       ├── visual.py                # Pure visual matchers (BLIPMatcher, CLIPMatcher)
+│       └── text.py                  # Text prompt matcher (SpeciesMatcher)
+│
+└── tests/                           # Unit and integration tests
+    ├── test_entropy_fusion.py
+    └── test_google_models.py
 ```
 
 ---

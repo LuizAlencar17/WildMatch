@@ -4,9 +4,16 @@ Verifies VLM generation, LLM matching, and embedding interfaces.
 """
 
 import os
+import sys
 import unittest
 import numpy as np
-from dotenv import load_dotenv
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    load_dotenv = None
 
 from src.vlm import VisualDescriptionGenerator
 from src.matcher import SpeciesMatcher
@@ -19,7 +26,8 @@ class TestGoogleModelsIntegration(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        load_dotenv()
+        if load_dotenv is not None:
+            load_dotenv()
         cls.google_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
 
     def test_vlm_initialization(self):

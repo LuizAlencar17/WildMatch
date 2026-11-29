@@ -3,9 +3,47 @@ Utility functions for WildMatch project.
 Includes JSON serialization and entropy-based dynamic multimodal fusion.
 """
 
+import os
 import json
 import numpy as np
 from typing import Dict, Any, Tuple, Optional
+
+
+def load_env_file(env_file: Optional[str] = None, override: bool = False) -> bool:
+    """
+    Robust .env file loader with native fallback if python-dotenv is not installed.
+    Supports comments, quoted values, and export prefixes.
+    """
+    if env_file is None:
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        env_file = os.path.join(repo_dir, ".env")
+
+    if not os.path.exists(env_file):
+        return False
+
+    try:
+        from dotenv import load_dotenv
+        return load_dotenv(env_file, override=override)
+    except ImportError:
+        pass
+
+    try:
+        with open(env_file, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip().strip("'\"")
+                    if key and (override or key not in os.environ):
+                        os.environ[key] = val
+        return True
+    except Exception:
+        return False
 
 
 def load_json(json_file_path: str) -> Dict[str, Any]:
@@ -34,6 +72,29 @@ def save_json(data: Dict[str, Any], output_path: str) -> None:
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
     print(f"✓ Saved to {output_path}")
+
+
+def normalize_score_dict(scores: Dict[str, float]) -> Dict[str, float]:
+    """
+    Normalize score dictionary to [0, 1] range using min-max scaling.
+
+    Args:
+        scores: Dictionary of class -> score
+
+    Returns:
+        Normalized scores dictionary
+    """
+    if not scores:
+        return scores
+
+    values = np.array(list(scores.values()), dtype=np.float64)
+    min_val = float(values.min())
+    max_val = float(values.max())
+
+    if max_val - min_val == 0:
+        return {k: 1.0 for k in scores.keys()}
+
+    return {k: float((v - min_val) / (max_val - min_val)) for k, v in scores.items()}
 
 
 def compute_distribution_entropy(

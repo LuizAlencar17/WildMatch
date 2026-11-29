@@ -3,9 +3,14 @@ Unit and integration tests for dynamic entropy-based multimodal score fusion.
 Verifies theoretical properties, edge cases, numerical stability, and matcher integration.
 """
 
+import os
+import sys
 import math
 import unittest
 import numpy as np
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
 from src.utils import compute_distribution_entropy, compute_dynamic_alpha
 
 

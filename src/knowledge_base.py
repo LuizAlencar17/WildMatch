@@ -6,8 +6,15 @@ Fetches Wikipedia articles and generates visually relevant summaries using GPT-4
 import os
 from typing import Dict, List, Optional
 from tqdm import tqdm
-import wikipediaapi
-from openai import OpenAI
+try:
+    import wikipediaapi
+except ImportError:
+    wikipediaapi = None
+
+try:
+    from openai import OpenAI
+except ImportError:
+    OpenAI = None
 
 from .utils import save_json
 
@@ -23,6 +30,14 @@ class KnowledgeBaseBuilder:
             openai_api_key: OpenAI API key
             user_agent: User agent for Wikipedia API
         """
+        if wikipediaapi is None:
+            raise ImportError(
+                "wikipedia-api is required to build knowledge bases. Install with: pip install wikipedia-api"
+            )
+        if OpenAI is None:
+            raise ImportError(
+                "openai is required to build knowledge bases. Install with: pip install openai"
+            )
         self.client = OpenAI(api_key=openai_api_key)
         self.wiki = wikipediaapi.Wikipedia(user_agent=user_agent, language="en")
 
