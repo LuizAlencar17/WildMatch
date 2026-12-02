@@ -38,6 +38,8 @@ python3 app.py --dataset wcs --image_type full --vlm clip --llm gemini-3.5-flash
 python3 app.py --dataset serengeti --image_type cropped --vlm blip --llm none
 python3 app.py --dataset serengeti --image_type cropped --vlm clip --llm none
 
+python3 app.py --dataset serengeti --image_type full --vlm blip --llm none
+python3 app.py --dataset serengeti --image_type full --vlm clip --llm none
 # ==============================================================================
 # 5. Comparative Benchmark Study
 # ==============================================================================
