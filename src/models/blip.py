@@ -17,6 +17,98 @@ except ImportError:
     BlipForQuestionAnswering = None
 
 
+SPECIES_SYNONYMS: Dict[str, List[str]] = {
+    # Caltech
+    "raccoon": ["raccoon", "procyon lotor"],
+    "coyote": ["coyote", "wolf", "canid"],
+    "deer": ["deer", "stag", "doe", "fawn"],
+    "rabbit": ["rabbit", "hare", "bunny"],
+    "bobcat": ["bobcat", "lynx", "wildcat"],
+    "bird": ["bird", "quail", "crow"],
+    "squirrel": ["squirrel", "chipmunk"],
+    "rodent": ["rodent", "rat", "mouse", "groundhog"],
+    "skunk": ["skunk"],
+    "lizard": ["lizard", "reptile", "gecko"],
+    # Serengeti
+    "hyenaspotted": ["hyena", "spotted hyena"],
+    "gazellethomsons": ["gazelle", "thomson's gazelle", "antelope"],
+    "warthog": ["warthog", "wild boar", "pig"],
+    "guineafowl": ["guinea fowl", "guineafowl", "bird"],
+    "dikdik": ["dik-dik", "dikdik", "small antelope"],
+    "hartebeest": ["hartebeest", "antelope"],
+    "impala": ["impala", "antelope", "gazelle"],
+    "zebra": ["zebra"],
+    "elephant": ["elephant"],
+    "giraffe": ["giraffe"],
+    "buffalo": ["buffalo", "water buffalo", "bison"],
+    "ostrich": ["ostrich", "bird"],
+    "cheetah": ["cheetah", "leopard"],
+    "baboon": ["baboon", "monkey"],
+    "hippopotamus": ["hippopotamus", "hippo"],
+    # WCS
+    "equus quagga": ["plains zebra", "zebra"],
+    "bos taurus": ["cattle", "cow", "bull"],
+    "loxodonta africana": ["african bush elephant", "elephant"],
+    "mitu tuberosum": ["razor-billed curassow", "curassow", "bird"],
+    "macaca nemestrina": ["southern pig-tailed macaque", "macaque", "monkey"],
+    "tapirus terrestris": ["south american tapir", "tapir"],
+    "argusianus argus": ["great argus", "pheasant", "bird"],
+    "psophia leucoptera": [
+        "pale-winged trumpeter",
+        "white-winged trumpeter",
+        "trumpeter",
+        "bird",
+    ],
+    "panthera onca": ["jaguar", "panther", "big cat"],
+    "hystrix brachyura": ["malayan porcupine", "porcupine"],
+}
+
+
+def build_candidate_answers(
+    knowledge_base: Dict[str, Union[Dict, str]]
+) -> Dict[str, List[str]]:
+    """
+    Build candidate natural language answers for BLIP-VQA from the Knowledge Base.
+    Incorporates species identifiers, domain-specific synonyms, Wikipedia titles,
+    and descriptive aliases extracted from KB summaries.
+
+    Args:
+        knowledge_base: Dictionary mapping species keys to KB entries
+
+    Returns:
+        Dictionary mapping each species key to a deduplicated list of candidate answer strings
+    """
+    class_answers = {}
+    for species, data in knowledge_base.items():
+        answers = [species.lower()]
+        sp_clean = species.lower().replace("-", "").replace("_", "").replace(" ", "")
+
+        if species.lower() in SPECIES_SYNONYMS:
+            answers.extend(SPECIES_SYNONYMS[species.lower()])
+        elif sp_clean in SPECIES_SYNONYMS:
+            answers.extend(SPECIES_SYNONYMS[sp_clean])
+
+        if isinstance(data, dict):
+            if "wikipedia_title" in data:
+                wt = str(data["wikipedia_title"]).lower().strip()
+                if wt and wt not in answers:
+                    answers.append(wt)
+            desc = data.get("description", "") or data.get("vrs", "")
+            if desc:
+                aka_matches = re.findall(
+                    r"(?:also|commonly)\s+known\s+as\s+(?:the\s+)?([a-zA-Z\s\-]+?)(?:,|\.|\(|\)|;)",
+                    desc,
+                    re.IGNORECASE,
+                )
+                for aka in aka_matches:
+                    clean_aka = aka.strip().lower()
+                    if clean_aka and len(clean_aka) < 30 and clean_aka not in answers:
+                        answers.append(clean_aka)
+
+        class_answers[species] = list(dict.fromkeys(answers))
+    return class_answers
+
+
 class BLIPInterface:
     """Interface for BLIP model operations supporting VQA candidate ranking and generation."""
 
@@ -49,6 +141,7 @@ class BLIPInterface:
             self.device
         )
         self.model.eval()
+        self._prior_cache: Dict[tuple, torch.Tensor] = {}
 
     def encode_question(self, image: Image.Image, question: str):
         """
@@ -124,22 +217,54 @@ class BLIPInterface:
             tok_logp = logp.gather(-1, ids[:, 1:].unsqueeze(-1)).squeeze(-1)
             return (tok_logp * mask[:, 1:]).sum(dim=1)
 
+    def get_prior_scores(
+        self,
+        question: str,
+        flat_answers: List[str],
+    ) -> "torch.Tensor":
+        """
+        Compute or retrieve cached prior log P(answer | neutral_image, question).
+        Used for Pointwise Mutual Information (PMI) calibration to remove dataset prior bias.
+
+        Args:
+            question: VQA question string
+            flat_answers: Flattened list of candidate answers
+
+        Returns:
+            Tensor of unconditioned prior log-likelihood scores
+        """
+        cache_key = (question, tuple(flat_answers))
+        if cache_key in self._prior_cache:
+            return self._prior_cache[cache_key]
+
+        neutral_image = Image.new("RGB", (224, 224), (128, 128, 128))
+        q_embeds, q_mask = self.encode_question(neutral_image, question)
+        prior_scores = self.score_answers(q_embeds, q_mask, flat_answers)
+        self._prior_cache[cache_key] = prior_scores
+        return prior_scores
+
     def compute_vqa_scores(
         self,
         image_path: str,
         class_answers: Dict[str, List[str]],
         question: str = "what animal is this?",
+        calibrate_prior: bool = True,
+        beta: float = 0.8,
     ) -> Dict[str, float]:
         """
         Score candidate species by calculating conditional log-likelihood of answers.
+        Applies Pointwise Mutual Information (PMI) calibration by default to eliminate
+        language prior biases (e.g. overpredicting frequent COCO animals like giraffe/elephant).
 
         Args:
             image_path: Path to image
             class_answers: Dict mapping species name to list of candidate answers / synonyms
             question: VQA question prompt
+            calibrate_prior: If True, subtract unconditioned prior scores (PMI scoring)
+            beta: Weight for prior calibration subtraction (default: 0.8)
 
         Returns:
-            Dict mapping each species name to its highest log-likelihood score
+            Dict mapping each species name to its highest calibrated log-likelihood score
         """
         with torch.no_grad():
             image = (
@@ -156,6 +281,11 @@ class BLIPInterface:
                     owner.append(c)
 
             scores = self.score_answers(question_embeds, question_mask, flat_answers)
+
+            if calibrate_prior:
+                prior_scores = self.get_prior_scores(question, flat_answers)
+                scores = scores - beta * prior_scores
+
             class_scores = {}
             for c in classes:
                 c_scores = [scores[i] for i, o in enumerate(owner) if o == c]
