@@ -17,6 +17,7 @@ class WildMatchVisualPipeline(BasePipeline):
         clip_model: str = "ViT-L/14",
         normalize_scores: bool = True,
         prefix: Optional[str] = None,
+        **kwargs,
     ):
         self.vlm_type = vlm.lower()
         if self.vlm_type == "blip":
@@ -25,6 +26,7 @@ class WildMatchVisualPipeline(BasePipeline):
                 blip_model=blip_model,
                 normalize_scores=normalize_scores,
                 blip_prefix=blip_prefix,
+                **kwargs,
             )
         elif self.vlm_type == "clip":
             clip_prefix = prefix or "camera trap image of an animal. "
@@ -32,6 +34,7 @@ class WildMatchVisualPipeline(BasePipeline):
                 clip_model=clip_model,
                 normalize_scores=normalize_scores,
                 clip_prefix=clip_prefix,
+                **kwargs,
             )
         else:
             raise ValueError(f"Unsupported visual model '{vlm}'. Choose 'blip' or 'clip'.")
@@ -59,12 +62,14 @@ class WildMatchBLIP(WildMatchVisualPipeline):
         blip_model: str = "Salesforce/blip-vqa-base",
         normalize_scores: bool = True,
         blip_prefix: str = "a camera trap image of an animal. ",
+        **kwargs,
     ):
         super().__init__(
             vlm="blip",
             blip_model=blip_model,
             normalize_scores=normalize_scores,
             prefix=blip_prefix,
+            **kwargs,
         )
 
 
@@ -76,10 +81,12 @@ class WildMatchCLIP(WildMatchVisualPipeline):
         clip_model: str = "ViT-L/14",
         normalize_scores: bool = True,
         clip_prefix: str = "camera trap image of an animal. ",
+        **kwargs,
     ):
         super().__init__(
             vlm="clip",
             clip_model=clip_model,
             normalize_scores=normalize_scores,
             prefix=clip_prefix,
+            **kwargs,
         )

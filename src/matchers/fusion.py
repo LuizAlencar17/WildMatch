@@ -20,7 +20,7 @@ except ImportError:
     genai = None
 
 from .base import BaseMatcher
-from src.models.blip import BLIPInterface
+from src.models.blip import BLIPInterface, build_candidate_answers
 from src.models.clip import CLIPInterface
 from src.utils import compute_dynamic_alpha
 
@@ -326,34 +326,28 @@ class BLIPLLMFusionMatcher(BaseFusionMatcher):
         self,
         blip_model: str = "Salesforce/blip-vqa-base",
         blip_prefix: str = "camera trap image of an animal. ",
+        calibrate_prior: bool = True,
+        beta: float = 0.8,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self.blip = BLIPInterface(model_name=blip_model)
         self.blip_prefix = blip_prefix
+        self.calibrate_prior = calibrate_prior
+        self.beta = beta
 
     def compute_visual_scores(
         self, image_path: str, knowledge_base: Dict[str, Dict]
     ) -> Dict[str, float]:
-        """Compute visual VQA log-likelihood ranking scores using BLIP."""
-        class_answers = {}
-        for species, data in knowledge_base.items():
-            if isinstance(data, dict):
-                answers = [species]
-                vrs = data.get("vrs", "")
-                if vrs:
-                    for part in vrs.split("."):
-                        p = part.strip().lower()
-                        if p and len(p) > 2 and p not in answers:
-                            answers.append(p)
-                class_answers[species] = answers
-            else:
-                class_answers[species] = [species]
+        """Compute visual VQA log-likelihood ranking scores using BLIP with KB synonyms and prior calibration."""
+        class_answers = build_candidate_answers(knowledge_base)
 
         return self.blip.compute_vqa_scores(
             image_path=image_path,
             class_answers=class_answers,
-            question="what animal is in this image?",
+            question="what animal is this?",
+            calibrate_prior=self.calibrate_prior,
+            beta=self.beta,
         )
 
 
