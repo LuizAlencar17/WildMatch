@@ -18,7 +18,7 @@ except ImportError:
 class CLIPInterface:
     """Interface for CLIP model operations."""
 
-    def __init__(self, model_name: str = "ViT-L/14", device: Optional[str] = None):
+    def __init__(self, model_name: str = "ViT-B/32", device: Optional[str] = None):
         """
         Initialize CLIP interface.
 

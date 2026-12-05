@@ -13,8 +13,8 @@ class WildMatchVisualPipeline(BasePipeline):
     def __init__(
         self,
         vlm: str = "blip",
-        blip_model: str = "Salesforce/blip-itm-base-coco",
-        clip_model: str = "ViT-L/14",
+        blip_model: str = "Salesforce/blip-vqa-base",
+        clip_model: str = "ViT-B/32",
         normalize_scores: bool = True,
         prefix: Optional[str] = None,
         **kwargs,
@@ -55,11 +55,11 @@ class WildMatchVisualPipeline(BasePipeline):
 
 
 class WildMatchBLIP(WildMatchVisualPipeline):
-    """WildMatch pipeline with pure BLIP visual-text matching."""
+    """WildMatch pipeline with pure BLIP visual candidate ranking."""
 
     def __init__(
         self,
-        blip_model: str = "Salesforce/blip-itm-base-coco",
+        blip_model: str = "Salesforce/blip-vqa-base",
         normalize_scores: bool = True,
         blip_prefix: str = "camera trap image of an animal. ",
         **kwargs,
@@ -78,7 +78,7 @@ class WildMatchCLIP(WildMatchVisualPipeline):
 
     def __init__(
         self,
-        clip_model: str = "ViT-L/14",
+        clip_model: str = "ViT-B/32",
         normalize_scores: bool = True,
         clip_prefix: str = "camera trap image of an animal. ",
         **kwargs,

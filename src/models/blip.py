@@ -115,14 +115,14 @@ class BLIPInterface:
 
     def __init__(
         self,
-        model_name: str = "Salesforce/blip-itm-base-coco",
+        model_name: str = "Salesforce/blip-vqa-base",
         device: Optional[str] = None,
     ):
         """
         Initialize BLIP interface.
 
         Args:
-            model_name: BLIP model variant (default: "Salesforce/blip-itm-base-coco")
+            model_name: BLIP model variant (default: "Salesforce/blip-vqa-base")
             device: Device to run on ("cuda", "cpu", or None for auto-detect)
         """
         if torch is None or AutoProcessor is None:
@@ -254,13 +254,12 @@ class BLIPInterface:
         image_path: str,
         class_answers: Dict[str, List[str]],
         question: str = "what animal is this?",
-        calibrate_prior: bool = True,
+        calibrate_prior: bool = False,
         beta: float = 0.8,
     ) -> Dict[str, float]:
         """
         Score candidate species by calculating conditional log-likelihood of answers.
-        Applies Pointwise Mutual Information (PMI) calibration by default to eliminate
-        language prior biases (e.g. overpredicting frequent COCO animals like giraffe/elephant).
+        Matches the VQA candidate ranking protocol from multimodal-models-in-camera-traps.
 
         Args:
             image_path: Path to image
@@ -270,14 +269,10 @@ class BLIPInterface:
             beta: Weight for prior calibration subtraction (default: 0.8)
 
         Returns:
-            Dict mapping each species name to its highest calibrated log-likelihood score
+            Dict mapping each species name to its highest log-likelihood score
         """
         with torch.no_grad():
-            image = (
-                Image.open(image_path)
-                .convert("RGB")
-                .resize((224, 224), Image.Resampling.LANCZOS)
-            )
+            image = Image.open(image_path).convert("RGB")
             question_embeds, question_mask = self.encode_question(image, question)
             classes = sorted(list(class_answers.keys()))
             flat_answers, owner = [], []
@@ -316,11 +311,7 @@ class BLIPInterface:
             Generated text string
         """
         with torch.no_grad():
-            image = (
-                Image.open(image_path)
-                .convert("RGB")
-                .resize((224, 224), Image.Resampling.LANCZOS)
-            )
+            image = Image.open(image_path).convert("RGB")
             inputs = self.processor(images=image, text=question, return_tensors="pt").to(self.device)
             outputs = self.model.generate(**inputs, max_new_tokens=max_new_tokens)
             return self.processor.decode(outputs[0], skip_special_tokens=True)
