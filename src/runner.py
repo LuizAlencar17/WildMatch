@@ -36,7 +36,7 @@ def get_pipeline(
     llm: str = "gemini-3.5-flash-lite",
     alpha: Optional[float] = None,
     use_dynamic_alpha: bool = True,
-    blip_model: str = "Salesforce/blip-vqa-base",
+    blip_model: str = "Salesforce/blip-itm-base-coco",
     clip_model: str = "ViT-L/14",
     openai_api_key: Optional[str] = None,
     google_api_key: Optional[str] = None,
@@ -64,12 +64,12 @@ def get_pipeline(
         # Pure visual baselines
         if vlm == "blip":
             print(
-                "  Initializing Pure BLIP Pipeline (Zero-Shot VQA Candidate Ranking)..."
+                "  Initializing Pure BLIP Pipeline (Zero-Shot Visual-Text Embeddings)..."
             )
             return WildMatchBLIP(
                 blip_model=blip_model,
                 normalize_scores=True,
-                blip_prefix="a camera trap image of an animal. ",
+                blip_prefix="camera trap image of an animal. ",
             )
         elif vlm == "clip":
             print("  Initializing Pure CLIP Pipeline (Zero-Shot Visual Embeddings)...")
@@ -141,7 +141,7 @@ def run_wildmatch(
     n_captions: int = 1,
     alpha: Optional[float] = None,
     use_dynamic_alpha: bool = True,
-    blip_model: str = "Salesforce/blip-vqa-base",
+    blip_model: str = "Salesforce/blip-itm-base-coco",
     clip_model: str = "ViT-L/14",
     output_path: Optional[str] = None,
     descriptions_cache_path: Optional[str] = None,

@@ -320,35 +320,34 @@ class BaseFusionMatcher(BaseMatcher):
 
 
 class BLIPLLMFusionMatcher(BaseFusionMatcher):
-    """Match species using fusion of BLIP visual VQA ranking and LLM textual scores."""
+    """Match species using fusion of BLIP visual embeddings and LLM textual scores."""
 
     def __init__(
         self,
-        blip_model: str = "Salesforce/blip-vqa-base",
+        blip_model: str = "Salesforce/blip-itm-base-coco",
         blip_prefix: str = "camera trap image of an animal. ",
-        calibrate_prior: bool = True,
-        beta: float = 0.8,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self.blip = BLIPInterface(model_name=blip_model)
         self.blip_prefix = blip_prefix
-        self.calibrate_prior = calibrate_prior
-        self.beta = beta
 
     def compute_visual_scores(
         self, image_path: str, knowledge_base: Dict[str, Dict]
     ) -> Dict[str, float]:
-        """Compute visual VQA log-likelihood ranking scores using BLIP with KB synonyms and prior calibration."""
-        class_answers = build_candidate_answers(knowledge_base)
+        """Compute visual similarity scores using BLIP embeddings (same KB texts & image input as CLIP)."""
+        if self.visual_kb_cache is None:
+            self.visual_kb_cache = self.blip.encode_knowledge_base(
+                knowledge_base, prefix=self.blip_prefix
+            )
 
-        return self.blip.compute_vqa_scores(
-            image_path=image_path,
-            class_answers=class_answers,
-            question="what animal is this?",
-            calibrate_prior=self.calibrate_prior,
-            beta=self.beta,
-        )
+        image_embedding = self.blip.encode_image(image_path, normalize=True)
+        visual_scores = {}
+        for species, kb_embedding in self.visual_kb_cache.items():
+            similarity = float(np.dot(image_embedding, kb_embedding))
+            visual_scores[species] = similarity
+
+        return visual_scores
 
 
 class CLIPLLMFusionMatcher(BaseFusionMatcher):

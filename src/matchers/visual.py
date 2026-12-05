@@ -12,35 +12,35 @@ from src.models.clip import CLIPInterface
 
 
 class BLIPMatcher(BaseMatcher):
-    """Zero-shot species classification using BLIP VQA candidate ranking."""
+    """Zero-shot species classification using pure BLIP visual-text embeddings."""
 
     def __init__(
         self,
-        blip_model: str = "Salesforce/blip-vqa-base",
+        blip_model: str = "Salesforce/blip-itm-base-coco",
         normalize_scores: bool = True,
-        blip_prefix: str = "a camera trap image of an animal. ",
-        calibrate_prior: bool = True,
-        beta: float = 0.8,
+        blip_prefix: str = "camera trap image of an animal. ",
     ):
         super().__init__(normalize_scores=normalize_scores)
         self.blip = BLIPInterface(model_name=blip_model)
         self.blip_prefix = blip_prefix
-        self.calibrate_prior = calibrate_prior
-        self.beta = beta
+        self.visual_kb_cache = None
 
     def compute_scores(
         self, image_path: str, knowledge_base: Dict[str, Dict]
     ) -> Dict[str, float]:
-        """Compute VQA candidate answer scores with KB synonyms and prior calibration."""
-        class_answers = build_candidate_answers(knowledge_base)
+        """Compute visual similarity scores using BLIP (same KB texts & image input as CLIP)."""
+        if self.visual_kb_cache is None:
+            self.visual_kb_cache = self.blip.encode_knowledge_base(
+                knowledge_base, prefix=self.blip_prefix
+            )
 
-        return self.blip.compute_vqa_scores(
-            image_path=image_path,
-            class_answers=class_answers,
-            question="what animal is this?",
-            calibrate_prior=self.calibrate_prior,
-            beta=self.beta,
-        )
+        image_embedding = self.blip.encode_image(image_path, normalize=True)
+        visual_scores = {}
+        for species, kb_embedding in self.visual_kb_cache.items():
+            similarity = float(np.dot(image_embedding, kb_embedding))
+            visual_scores[species] = similarity
+
+        return visual_scores
 
     def match(
         self,

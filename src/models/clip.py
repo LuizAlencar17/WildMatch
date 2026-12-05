@@ -50,11 +50,7 @@ class CLIPInterface:
         Returns:
             Image embedding as numpy array
         """
-        image = (
-            Image.open(image_path)
-            .convert("RGB")
-            .resize((224, 224), Image.Resampling.LANCZOS)
-        )
+        image = Image.open(image_path).convert("RGB")
         image_input = self.preprocess(image).unsqueeze(0).to(self.device)
 
         with torch.no_grad():

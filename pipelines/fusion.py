@@ -17,7 +17,7 @@ class WildMatchFusionPipeline(BasePipeline):
         vlm: str = "blip",
         openai_api_key: Optional[str] = None,
         google_api_key: Optional[str] = None,
-        blip_model: str = "Salesforce/blip-vqa-base",
+        blip_model: str = "Salesforce/blip-itm-base-coco",
         clip_model: str = "ViT-L/14",
         alpha: Optional[float] = None,
         use_dynamic_alpha: bool = True,

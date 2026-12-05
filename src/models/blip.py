@@ -10,10 +10,11 @@ from PIL import Image
 
 try:
     import torch
-    from transformers import AutoProcessor, BlipForQuestionAnswering
+    from transformers import AutoProcessor, BlipForImageTextRetrieval, BlipForQuestionAnswering
 except ImportError:
     torch = None
     AutoProcessor = None
+    BlipForImageTextRetrieval = None
     BlipForQuestionAnswering = None
 
 
@@ -114,14 +115,14 @@ class BLIPInterface:
 
     def __init__(
         self,
-        model_name: str = "Salesforce/blip-vqa-base",
+        model_name: str = "Salesforce/blip-itm-base-coco",
         device: Optional[str] = None,
     ):
         """
         Initialize BLIP interface.
 
         Args:
-            model_name: BLIP model variant (default: "Salesforce/blip-vqa-base")
+            model_name: BLIP model variant (default: "Salesforce/blip-itm-base-coco")
             device: Device to run on ("cuda", "cpu", or None for auto-detect)
         """
         if torch is None or AutoProcessor is None:
@@ -137,9 +138,14 @@ class BLIPInterface:
         print(f"Loading BLIP model: {model_name} on {self.device}")
         self.model_name = model_name
         self.processor = AutoProcessor.from_pretrained(model_name)
-        self.model = BlipForQuestionAnswering.from_pretrained(model_name).to(
-            self.device
-        )
+        if "vqa" in model_name.lower():
+            self.model = BlipForQuestionAnswering.from_pretrained(model_name).to(
+                self.device
+            )
+        else:
+            self.model = BlipForImageTextRetrieval.from_pretrained(model_name).to(
+                self.device
+            )
         self.model.eval()
         self._prior_cache: Dict[tuple, torch.Tensor] = {}
 
@@ -340,18 +346,16 @@ class BLIPInterface:
         return None
 
     def encode_image(self, image_path: str, normalize: bool = True) -> np.ndarray:
-        """Helper for image encoding."""
+        """Encode image to BLIP projected visual embedding."""
         with torch.no_grad():
-            image = (
-                Image.open(image_path)
-                .convert("RGB")
-                .resize((224, 224), Image.Resampling.LANCZOS)
-            )
+            image = Image.open(image_path).convert("RGB")
             inputs = self.processor(images=image, return_tensors="pt").to(self.device)
             vision_outputs = self.model.vision_model(
                 pixel_values=inputs.pixel_values, return_dict=True
             )
             image_features = vision_outputs[0][:, 0, :]
+            if hasattr(self.model, "vision_proj"):
+                image_features = self.model.vision_proj(image_features)
             if normalize:
                 image_features = image_features / image_features.norm(
                     dim=-1, keepdim=True
@@ -361,12 +365,16 @@ class BLIPInterface:
     def encode_text(
         self, text: Union[str, List[str]], normalize: bool = True
     ) -> np.ndarray:
-        """Helper for text encoding."""
+        """Encode text to BLIP projected text embedding."""
         with torch.no_grad():
             if isinstance(text, str):
                 text = [text]
             inputs = self.processor(
-                text=text, return_tensors="pt", padding=True, truncation=True
+                text=text,
+                return_tensors="pt",
+                padding=True,
+                truncation=True,
+                max_length=512,
             ).to(self.device)
             text_outputs = self.model.text_encoder(
                 input_ids=inputs.input_ids,
@@ -374,6 +382,8 @@ class BLIPInterface:
                 return_dict=True,
             )
             text_features = text_outputs[0][:, 0, :]
+            if hasattr(self.model, "text_proj"):
+                text_features = self.model.text_proj(text_features)
             if normalize:
                 text_features = text_features / text_features.norm(dim=-1, keepdim=True)
             embeddings = text_features.cpu().numpy()

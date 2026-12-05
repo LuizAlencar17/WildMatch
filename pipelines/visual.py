@@ -13,7 +13,7 @@ class WildMatchVisualPipeline(BasePipeline):
     def __init__(
         self,
         vlm: str = "blip",
-        blip_model: str = "Salesforce/blip-vqa-base",
+        blip_model: str = "Salesforce/blip-itm-base-coco",
         clip_model: str = "ViT-L/14",
         normalize_scores: bool = True,
         prefix: Optional[str] = None,
@@ -21,7 +21,7 @@ class WildMatchVisualPipeline(BasePipeline):
     ):
         self.vlm_type = vlm.lower()
         if self.vlm_type == "blip":
-            blip_prefix = prefix or "a camera trap image of an animal. "
+            blip_prefix = prefix or "camera trap image of an animal. "
             self.matcher = BLIPMatcher(
                 blip_model=blip_model,
                 normalize_scores=normalize_scores,
@@ -55,13 +55,13 @@ class WildMatchVisualPipeline(BasePipeline):
 
 
 class WildMatchBLIP(WildMatchVisualPipeline):
-    """WildMatch pipeline with pure BLIP visual candidate ranking."""
+    """WildMatch pipeline with pure BLIP visual-text matching."""
 
     def __init__(
         self,
-        blip_model: str = "Salesforce/blip-vqa-base",
+        blip_model: str = "Salesforce/blip-itm-base-coco",
         normalize_scores: bool = True,
-        blip_prefix: str = "a camera trap image of an animal. ",
+        blip_prefix: str = "camera trap image of an animal. ",
         **kwargs,
     ):
         super().__init__(

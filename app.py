@@ -87,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--blip_model",
         type=str,
-        default="Salesforce/blip-vqa-base",
+        default="Salesforce/blip-itm-base-coco",
         help="HuggingFace model ID for BLIP",
     )
     parser.add_argument(
